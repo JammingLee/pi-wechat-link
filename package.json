@@ -1,6 +1,6 @@
 {
   "name": "pi-wechat-link",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": false,
   "keywords": [
     "pi-package",
@@ -12,7 +12,7 @@
   "license": "GPL-3.0-only",
   "type": "module",
   "bin": {
-    "wechatctl": "./dist/src/cli.js"
+    "wechatctl": "dist/src/cli.js"
   },
   "files": [
     "dist/src",

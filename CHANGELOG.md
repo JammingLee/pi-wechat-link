@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.1] - 2026-12-16
+
+### Fixed
+
+- Corrected the npm `wechatctl` bin path so the CLI is installed correctly.
+
 ## [0.3.0] - 2026-12-16
 
 ### Added
