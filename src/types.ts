@@ -1,0 +1,109 @@
+export type DeliveryMode = "owner" | "allowlist";
+
+export interface WechatConfig {
+  accountId: string;
+  baseUrl: string;
+  cdnBaseUrl: string;
+  dmPolicy: DeliveryMode;
+  allowedUsers: string[];
+  sessionTitlePrefix: string;
+  workerIdleMs: number;
+  requestTimeoutMs: number;
+  longPollTimeoutMs: number;
+  maxSendRetries: number;
+}
+
+export interface WechatAccount {
+  accountId: string;
+  token: string;
+  baseUrl: string;
+  userId: string;
+  savedAt: string;
+}
+
+export interface ILinkMessageItem {
+  type: number;
+  text_item?: { text?: string };
+  image_item?: Record<string, unknown>;
+  voice_item?: { text?: string; media?: Record<string, unknown> };
+  file_item?: { file_name?: string; media?: Record<string, unknown> };
+  video_item?: Record<string, unknown>;
+  ref_msg?: Record<string, unknown>;
+  msg_id?: string | number;
+}
+
+export interface ILinkMessage {
+  seq?: number;
+  message_id?: string | number;
+  from_user_id?: string;
+  to_user_id?: string;
+  client_id?: string;
+  create_time_ms?: number;
+  update_time_ms?: number;
+  session_id?: string;
+  group_id?: string;
+  message_type?: number;
+  message_state?: number;
+  item_list?: ILinkMessageItem[];
+  context_token?: string;
+  run_id?: string;
+}
+
+export interface GetUpdatesResponse {
+  ret?: number;
+  errcode?: number;
+  errmsg?: string;
+  msgs?: ILinkMessage[];
+  get_updates_buf?: string;
+  longpolling_timeout_ms?: number;
+}
+
+export interface SendMessageResponse {
+  ret?: number;
+  errcode?: number;
+  errmsg?: string;
+  message_id?: string | number;
+}
+
+export interface QrStatusResponse {
+  status?: string;
+  bot_token?: string;
+  ilink_bot_id?: string;
+  baseurl?: string;
+  ilink_user_id?: string;
+  redirect_host?: string;
+}
+
+export interface InboundRecord {
+  id: number;
+  accountId: string;
+  peerId: string;
+  messageId: string;
+  payload: string;
+  state: "pending" | "processing" | "interrupted" | "done";
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SessionMapping {
+  accountId: string;
+  peerId: string;
+  sessionPath: string;
+  title: string;
+  updatedAt: number;
+}
+
+export type IpcCommand =
+  | { type: "status" }
+  | { type: "send"; text: string; peerId?: string }
+  | { type: "resume"; peerId?: string; pid?: number }
+  | { type: "detach"; peerId?: string; sessionPath?: string; pid?: number }
+  | { type: "lookup"; sessionPath: string }
+  | { type: "reload" }
+  | { type: "shutdown" };
+
+export interface IpcResponse {
+  ok: boolean;
+  error?: string;
+  data?: unknown;
+}
