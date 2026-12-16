@@ -1,10 +1,12 @@
 import { readFileSync } from "node:fs";
+import { isQqSessionPath } from "pi-bridge-core";
 import type { Paths } from "../config.js";
 import { formatSessionList, listWorkspaceSessions, searchWorkspaceSessions } from "../pi/session-list.js";
 import type { PiSessionManager } from "../pi/session-manager.js";
 import type { Store } from "../store/database.js";
 import type { SessionMapping, WechatAccount, WechatConfig } from "../types.js";
 import { newId } from "../util.js";
+import { handoffQqSession, releaseQqSession } from "./qq-handoff.js";
 
 export interface RemoteCommandDeps {
   account: WechatAccount;
@@ -63,7 +65,9 @@ export async function handleRemoteCommand(input: string, deps: RemoteCommandDeps
         reply(helpText());
         return true;
       case "new": {
+        const previous = deps.store.getSession(deps.account.accountId, peerId);
         const mapping = await deps.sessions.newPeerSession(peerId);
+        releaseQqSession(previous?.sessionPath);
         reply(`已新建当前微信会话对应的 Pi 会话：${mapping.title}`);
         return true;
       }
@@ -99,7 +103,17 @@ export async function handleRemoteCommand(input: string, deps: RemoteCommandDeps
           reply("会话编号、名称或 ID 无效，请重新发送 /resume 查看列表。");
           return true;
         }
-        const mapping = await deps.sessions.switchPeerSession(peerId, selected.path, selected.name || selected.firstMessage || undefined);
+        const previous = deps.store.getSession(deps.account.accountId, peerId);
+        const needsHandoff = isQqSessionPath(selected.path);
+        if (needsHandoff) await handoffQqSession(selected.path);
+        let mapping: SessionMapping;
+        try {
+          mapping = await deps.sessions.switchPeerSession(peerId, selected.path, selected.name || selected.firstMessage || undefined);
+        } catch (error) {
+          if (needsHandoff) releaseQqSession(selected.path);
+          throw error;
+        }
+        if (previous?.sessionPath !== selected.path) releaseQqSession(previous?.sessionPath);
         reply(`已恢复会话：${mapping.title}`);
         return true;
       }

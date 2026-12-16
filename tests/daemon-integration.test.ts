@@ -4,6 +4,7 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, it } from "node:test";
+import { readSessionLease, startHandoffWatcher } from "pi-bridge-core";
 import { DEFAULT_CONFIG, getPaths, saveConfig } from "../src/config.js";
 import { WechatDaemon } from "../src/daemon/daemon.js";
 import { ipcRequest } from "../src/daemon/ipc.js";
@@ -44,6 +45,7 @@ describe("daemon integration", () => {
       "/prompts",
       "/skills",
       "/resume",
+      "/resume 1",
       "/new",
       "/template hi",
       "/unknown",
@@ -97,16 +99,26 @@ describe("daemon integration", () => {
     const baseUrl = `http://127.0.0.1:${address.port}`;
 
     const oldEnv = { ...process.env };
-    process.env.PI_WECHAT_HOME = dir;
+    const agentDir = join(dir, "agent");
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    process.env.PI_WECHAT_HOME = join(agentDir, "wechat");
     process.env.PI_WECHAT_WORKSPACE = dir;
-    process.env.PI_CODING_AGENT_SESSION_DIR = join(dir, "sessions");
+    process.env.PI_CODING_AGENT_SESSION_DIR = join(agentDir, "sessions");
     process.env.PI_CLI_PATH = wrapper;
     cleanup.push(() => {
       process.env = oldEnv;
     });
     const paths = getPaths();
     mkdirSync(paths.sessionDir, { recursive: true });
-    writeFileSync(join(paths.sessionDir, "history.jsonl"), `${JSON.stringify({ type: "session", version: 3, id: "history-id", timestamp: new Date().toISOString(), cwd: dir })}\n${JSON.stringify({ type: "message", id: "u1", parentId: null, timestamp: new Date().toISOString(), message: { role: "user", content: "历史消息", timestamp: Date.now() } })}\n`);
+    const historyPath = join(paths.sessionDir, "history.jsonl");
+    writeFileSync(historyPath, `${JSON.stringify({ type: "session", version: 3, id: "history-id", timestamp: new Date().toISOString(), cwd: dir })}\n${JSON.stringify({ type: "message", id: "u1", parentId: null, timestamp: new Date().toISOString(), message: { role: "user", content: "历史消息", timestamp: Date.now() } })}\n`);
+    const qqDir = join(agentDir, "qq");
+    mkdirSync(qqDir, { recursive: true });
+    writeFileSync(join(qqDir, "state.json"), JSON.stringify({ sessions: { qq: historyPath } }));
+    writeFileSync(join(qqDir, "gateway.json"), JSON.stringify({ owner: { status: "connected", heartbeatAt: new Date().toISOString() } }));
+    let handoffs = 0;
+    const stopHandoff = startHandoffWatcher(() => { handoffs++; }, 20);
+    cleanup.push(stopHandoff);
     saveConfig(paths.configFile, { ...DEFAULT_CONFIG, accountId: "account", baseUrl, dmPolicy: "owner" });
     saveAccount(paths.accountFile, {
       accountId: "account",
@@ -135,6 +147,8 @@ describe("daemon integration", () => {
     assert.ok(sent.some((text) => text.includes("最近会话")));
     assert.ok(sent.some((text) => text.includes("已新建当前微信会话")));
     assert.ok(sent.includes("echo:/template hi"));
+    assert.ok(handoffs >= 1);
+    assert.equal(readSessionLease(historyPath), undefined);
     const status = (await ipcRequest(paths.socketFile, { type: "status" })) as { queue: { sessions: number; pending: number } };
     assert.equal(status.queue.sessions, 1);
     assert.equal(status.queue.pending, 0);

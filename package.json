@@ -1,8 +1,13 @@
 {
   "name": "pi-wechat-link",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
-  "keywords": ["pi-package", "wechat", "weixin", "ilink"],
+  "keywords": [
+    "pi-package",
+    "wechat",
+    "weixin",
+    "ilink"
+  ],
   "description": "Self-hosted WeChat iLink bridge for Pi with background sessions and resume handoff",
   "license": "GPL-3.0-only",
   "type": "module",
@@ -26,14 +31,17 @@
     "node": ">=22.19.0"
   },
   "dependencies": {
+    "pi-bridge-core": "file:../pi-bridge-core",
     "qrcode-terminal": "0.12.0"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "*",
-    "@earendil-works/pi-ai": "*"
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*"
   },
   "pi": {
-    "extensions": ["./dist/src/extension.js"]
+    "extensions": [
+      "./dist/src/extension.js"
+    ]
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "1.10.0",

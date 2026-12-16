@@ -20,6 +20,7 @@ import { appendLog, chunkText, extractText, newId, nowMs, sleep } from "../util.
 import { IpcServer } from "./ipc.js";
 import { handleRemoteCommand, newOutboxId, remoteCommandName } from "./commands.js";
 import { isAuthorizedPeer } from "./auth.js";
+import { releaseAllQqSessions } from "./qq-handoff.js";
 
 export class WechatDaemon {
   private readonly paths: Paths = getPaths();
@@ -93,6 +94,7 @@ export class WechatDaemon {
       const previous = this.sessions;
       this.sessions = undefined;
       if (previous) await previous.stop();
+      releaseAllQqSessions();
       this.startupNotificationQueued = false;
       this.loadConfiguration();
     } finally {
@@ -440,6 +442,7 @@ export class WechatDaemon {
     }
     await this.ipc?.stop();
     await this.sessions?.stop();
+    releaseAllQqSessions();
     await this.waitForWorkers();
     this.store.close();
     this.releaseSingleton();
