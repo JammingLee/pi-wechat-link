@@ -137,6 +137,7 @@ node /opt/pi-wechat-link/dist/src/cli.js login
 - `/wechat resume`：等待当前任务结束，后台停止写会话，TUI 打开同一微信会话。
 - `/wechat detach`：TUI 交还会话，后台恢复处理微信消息。
 - 直接使用 Pi 原生 `/resume` 选择微信会话，也会自动完成租约申请。
+- 微信 daemon 未运行时，原生 `/resume` 保持可用，不会被插件拦截。
 - TUI 接管期间，新微信消息进入持久化队列，不并发执行。
 
 ## CLI

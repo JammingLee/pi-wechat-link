@@ -5,12 +5,21 @@ import { ipcRequest } from "./daemon/ipc.js";
 
 let resumeInProgress = false;
 
+export async function lookupSession(
+  socketPath: string,
+  sessionPath: string,
+  request: typeof ipcRequest = ipcRequest,
+): Promise<SessionMapping | null> {
+  try {
+    return (await request(socketPath, { type: "lookup", sessionPath })) as SessionMapping | null;
+  } catch {
+    // Native Pi session switching must remain available when the optional WeChat daemon is stopped.
+    return null;
+  }
+}
+
 export default function wechatExtension(pi: ExtensionAPI) {
   const socketPath = getPaths().socketFile;
-
-  async function lookup(sessionPath: string): Promise<SessionMapping | null> {
-    return (await ipcRequest(socketPath, { type: "lookup", sessionPath })) as SessionMapping | null;
-  }
 
   pi.registerCommand("wechat", {
     description: "Manage the WeChat bridge: status, resume, detach, send, login",
@@ -65,7 +74,7 @@ export default function wechatExtension(pi: ExtensionAPI) {
           case "detach": {
             const sessionPath = ctx.sessionManager.getSessionFile();
             if (!sessionPath) throw new Error("Current Pi session is not persistent");
-            const mapping = await lookup(sessionPath);
+            const mapping = await lookupSession(socketPath, sessionPath);
             if (!mapping) throw new Error("Current session is not managed by WeChat");
             await ipcRequest(socketPath, { type: "detach", peerId: mapping.peerId, sessionPath, pid: process.pid });
             await ctx.newSession({
@@ -93,7 +102,7 @@ export default function wechatExtension(pi: ExtensionAPI) {
     const sessionPath = ctx.sessionManager.getSessionFile();
     if (!sessionPath) return;
     try {
-      const mapping = await lookup(sessionPath);
+      const mapping = await lookupSession(socketPath, sessionPath);
       if (mapping) await ipcRequest(socketPath, { type: "resume", peerId: mapping.peerId, pid: process.pid });
     } catch {
       // The daemon may be stopped; normal Pi use must remain available.
@@ -103,7 +112,7 @@ export default function wechatExtension(pi: ExtensionAPI) {
   pi.on("session_before_switch", async (event, ctx) => {
     if (ctx.mode !== "tui" || event.reason !== "resume" || !event.targetSessionFile) return;
     try {
-      const mapping = await lookup(event.targetSessionFile);
+      const mapping = await lookupSession(socketPath, event.targetSessionFile);
       if (!mapping) return;
       if (!ctx.isIdle()) return { cancel: true };
       await ipcRequest(socketPath, { type: "resume", peerId: mapping.peerId, pid: process.pid });
@@ -118,7 +127,7 @@ export default function wechatExtension(pi: ExtensionAPI) {
     const sessionPath = ctx.sessionManager.getSessionFile();
     if (!sessionPath) return;
     try {
-      const mapping = await lookup(sessionPath);
+      const mapping = await lookupSession(socketPath, sessionPath);
       if (!mapping) return;
       await ipcRequest(socketPath, { type: "detach", peerId: mapping.peerId, sessionPath, pid: process.pid }, 10_000);
     } catch {

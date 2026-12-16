@@ -25,6 +25,9 @@ rl.on("line", (line) => {
         steeringMode: "one-at-a-time",
         followUpMode: "one-at-a-time",
         autoCompactionEnabled: true,
+        inheritedSessionFile: process.env.PI_SESSION_FILE || null,
+        inheritedSessionId: process.env.PI_SESSION_ID || null,
+        inheritedSessionName: process.env.PI_SESSION_NAME || null,
       } });
       break;
     case "new_session":

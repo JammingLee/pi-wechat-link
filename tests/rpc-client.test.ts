@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, it } from "node:test";
+import type { RpcSessionState } from "@earendil-works/pi-coding-agent";
 import { RpcClient } from "../src/pi/rpc-client.js";
 
 const dirs: string[] = [];
@@ -16,6 +17,12 @@ describe("Pi RPC client", () => {
     dirs.push(dir);
     const fixture = resolve("tests/fixtures/fake-pi.mjs");
     chmodSync(fixture, 0o755);
+    const oldSessionFile = process.env.PI_SESSION_FILE;
+    const oldSessionId = process.env.PI_SESSION_ID;
+    const oldSessionName = process.env.PI_SESSION_NAME;
+    process.env.PI_SESSION_FILE = "/tmp/user-active-session.jsonl";
+    process.env.PI_SESSION_ID = "user-active-session";
+    process.env.PI_SESSION_NAME = "user-active-name";
     const client = new RpcClient({
       cliPath: process.execPath,
       args: [fixture],
@@ -23,15 +30,32 @@ describe("Pi RPC client", () => {
       env: { ...process.env, FAKE_PI_SESSION_DIR: dir },
       requestTimeoutMs: 5_000,
     });
-    await client.start();
-    await client.newSession();
-    const state = await client.getState();
-    assert.match(state.sessionFile || "", /fake-.*\.jsonl$/);
-    const result = await client.runPrompt("hello", 5_000);
-    assert.equal(result.text, "echo:hello");
-    assert.equal(result.aborted, false);
-    await client.switchSession(state.sessionFile!);
-    assert.equal((await client.getState()).sessionFile, state.sessionFile);
-    await client.stop();
+    try {
+      await client.start();
+      const initialState = (await client.getState()) as RpcSessionState & {
+        inheritedSessionFile?: string | null;
+        inheritedSessionId?: string | null;
+        inheritedSessionName?: string | null;
+      };
+      assert.equal(initialState.inheritedSessionFile, null);
+      assert.equal(initialState.inheritedSessionId, null);
+      assert.equal(initialState.inheritedSessionName, null);
+      await client.newSession();
+      const state = await client.getState();
+      assert.match(state.sessionFile || "", /fake-.*\.jsonl$/);
+      const result = await client.runPrompt("hello", 5_000);
+      assert.equal(result.text, "echo:hello");
+      assert.equal(result.aborted, false);
+      await client.switchSession(state.sessionFile!);
+      assert.equal((await client.getState()).sessionFile, state.sessionFile);
+    } finally {
+      await client.stop();
+      if (oldSessionFile === undefined) delete process.env.PI_SESSION_FILE;
+      else process.env.PI_SESSION_FILE = oldSessionFile;
+      if (oldSessionId === undefined) delete process.env.PI_SESSION_ID;
+      else process.env.PI_SESSION_ID = oldSessionId;
+      if (oldSessionName === undefined) delete process.env.PI_SESSION_NAME;
+      else process.env.PI_SESSION_NAME = oldSessionName;
+    }
   });
 });

@@ -42,6 +42,9 @@ export class RpcClient {
     if (this.child) return;
     const env = { ...(this.options.env || process.env) };
     delete env.PI_FEISHU_DAEMON;
+    delete env.PI_SESSION_FILE;
+    delete env.PI_SESSION_ID;
+    delete env.PI_SESSION_NAME;
     const child = spawn(this.options.cliPath || "pi", [...(this.options.args || []), "--mode", "rpc"], {
       cwd: this.options.cwd,
       env,

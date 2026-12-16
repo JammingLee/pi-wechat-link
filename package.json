@@ -1,6 +1,6 @@
 {
   "name": "pi-wechat-link",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "keywords": ["pi-package", "wechat", "weixin", "ilink"],
   "description": "Self-hosted WeChat iLink bridge for Pi with background sessions and resume handoff",
@@ -12,6 +12,7 @@
   "files": [
     "dist/src",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md"
   ],
