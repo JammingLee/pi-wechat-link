@@ -14,6 +14,7 @@
 - macOS LaunchAgent 与 Linux systemd user service
 - NAS Docker 前台 Supervisor 模式
 - 正在输入状态、长轮询重连、限频退避、token 失效暂停
+- 重启连接后发送微信提醒（可用 `notifyOnStart: false` 关闭）
 
 ## 当前边界
 

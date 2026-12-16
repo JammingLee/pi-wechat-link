@@ -35,6 +35,7 @@ export class WechatDaemon {
   private sending = false;
   private controlRunning = false;
   private handoffInProgress = false;
+  private startupNotificationQueued = false;
 
   constructor() {
     this.store = new Store(this.paths.databaseFile);
@@ -99,6 +100,7 @@ export class WechatDaemon {
           this.connected = true;
           this.lastError = "";
           this.store.acceptMessages(account.accountId, response.msgs || [], response.get_updates_buf);
+          this.queueStartupNotification(account);
         } catch (error) {
           this.connected = false;
           this.lastError = error instanceof Error ? error.message : String(error);
@@ -185,6 +187,19 @@ export class WechatDaemon {
         });
       }
     }
+  }
+
+  private queueStartupNotification(account: WechatAccount): void {
+    if (this.startupNotificationQueued || !this.config.notifyOnStart) return;
+    this.startupNotificationQueued = true;
+    const peerId = account.userId || this.store.listSessions()[0]?.peerId;
+    if (!peerId) return;
+    if (!this.store.getContextToken(account.accountId, peerId)) {
+      this.log("info", "startup notification skipped: no context token yet", { peerId });
+      return;
+    }
+    this.store.enqueueOutbox(account.accountId, peerId, newId("wechat-start"), "✅ Pi 微信桥接已重新连接。");
+    this.log("info", "startup notification queued", { peerId });
   }
 
   private isAuthorized(peerId: string): boolean {

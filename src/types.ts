@@ -11,6 +11,7 @@ export interface WechatConfig {
   requestTimeoutMs: number;
   longPollTimeoutMs: number;
   maxSendRetries: number;
+  notifyOnStart: boolean;
 }
 
 export interface WechatAccount {

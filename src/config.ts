@@ -45,6 +45,7 @@ export const DEFAULT_CONFIG: WechatConfig = {
   requestTimeoutMs: 15_000,
   longPollTimeoutMs: 35_000,
   maxSendRetries: 4,
+  notifyOnStart: true,
 };
 
 export function loadConfig(path: string): WechatConfig {

@@ -8,6 +8,7 @@ import { DEFAULT_CONFIG, getPaths, saveConfig } from "../src/config.js";
 import { WechatDaemon } from "../src/daemon/daemon.js";
 import { ipcRequest } from "../src/daemon/ipc.js";
 import { saveAccount } from "../src/ilink/account.js";
+import { Store } from "../src/store/database.js";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -102,12 +103,15 @@ describe("daemon integration", () => {
       userId: "owner@im.wechat",
       savedAt: new Date().toISOString(),
     });
+    const seed = new Store(paths.databaseFile);
+    seed.setContextToken("account", "owner@im.wechat", "context-0");
+    seed.close();
 
     const daemon = new WechatDaemon();
     await daemon.start();
     cleanup.push(() => daemon.stop());
-    await waitFor(() => sent.length > 0);
-    assert.equal(sent[0], "echo:hello");
+    await waitFor(() => sent.includes("echo:hello"));
+    assert.ok(sent.includes("✅ Pi 微信桥接已重新连接。"));
     const status = (await ipcRequest(paths.socketFile, { type: "status" })) as { queue: { sessions: number; pending: number } };
     assert.equal(status.queue.sessions, 1);
     assert.equal(status.queue.pending, 0);
