@@ -1,4 +1,4 @@
-import { existsSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { getPaths, loadConfig, type Paths } from "../config.js";
 import { loadAccount } from "../ilink/account.js";
 import {
@@ -19,6 +19,7 @@ import type { ILinkMessage, IpcCommand, SessionMapping, WechatAccount, WechatCon
 import { appendLog, chunkText, extractText, newId, nowMs, sleep } from "../util.js";
 import { IpcServer } from "./ipc.js";
 import { handleRemoteCommand, newOutboxId, remoteCommandName } from "./commands.js";
+import { isAuthorizedPeer } from "./auth.js";
 
 export class WechatDaemon {
   private readonly paths: Paths = getPaths();
@@ -39,11 +40,41 @@ export class WechatDaemon {
   private startupNotificationQueued = false;
 
   constructor() {
-    this.store = new Store(this.paths.databaseFile);
-    this.reload();
+    this.acquireSingleton();
+    try {
+      this.store = new Store(this.paths.databaseFile);
+      this.loadConfiguration();
+    } catch (error) {
+      this.releaseSingleton();
+      throw error;
+    }
   }
 
-  private reload(): void {
+  private acquireSingleton(): void {
+    if (existsSync(this.paths.pidFile)) {
+      const raw = Number(readFileSync(this.paths.pidFile, "utf8").trim());
+      if (Number.isInteger(raw) && raw > 0) {
+        try {
+          process.kill(raw, 0);
+          throw new Error(`WeChat daemon is already running (pid ${raw})`);
+        } catch (error) {
+          if (error instanceof Error && error.message.startsWith("WeChat daemon is already running")) throw error;
+        }
+      }
+      unlinkSync(this.paths.pidFile);
+    }
+    writeFileSync(this.paths.pidFile, `${process.pid}\n`, { flag: "wx", mode: 0o600 });
+  }
+
+  private releaseSingleton(): void {
+    try {
+      if (Number(readFileSync(this.paths.pidFile, "utf8").trim()) === process.pid) unlinkSync(this.paths.pidFile);
+    } catch {
+      // Already removed.
+    }
+  }
+
+  private loadConfiguration(): void {
     this.config = loadConfig(this.paths.configFile);
     this.account = loadAccount(this.paths.accountFile);
     if (this.account) {
@@ -55,8 +86,21 @@ export class WechatDaemon {
     }
   }
 
+  private async reload(): Promise<void> {
+    this.handoffInProgress = true;
+    try {
+      await this.waitForProcessing();
+      const previous = this.sessions;
+      this.sessions = undefined;
+      if (previous) await previous.stop();
+      this.startupNotificationQueued = false;
+      this.loadConfiguration();
+    } finally {
+      this.handoffInProgress = false;
+    }
+  }
+
   async start(): Promise<void> {
-    writeFileSync(this.paths.pidFile, `${process.pid}\n`, { mode: 0o600 });
     this.ipc = new IpcServer(this.paths.socketFile, (command) => this.handleIpc(command));
     await this.ipc.start();
     this.timers.push(setInterval(() => void this.processPending(), 1_000));
@@ -87,7 +131,7 @@ export class WechatDaemon {
         this.log("warn", "notifystart failed", { error: String(error) });
       }
       let failures = 0;
-      while (!this.abortController.signal.aborted) {
+      while (!this.abortController.signal.aborted && this.account === account) {
         const cursor = this.store.getMeta(`cursor:${account.accountId}`) || "";
         try {
           const response = await getUpdates({
@@ -228,9 +272,7 @@ export class WechatDaemon {
   }
 
   private isAuthorized(peerId: string): boolean {
-    if (!this.account) return false;
-    if (this.config.dmPolicy === "owner") return !this.account.userId || peerId === this.account.userId;
-    return this.config.allowedUsers.includes(peerId);
+    return isAuthorizedPeer(this.account, this.config, peerId);
   }
 
   private async processOutbox(): Promise<void> {
@@ -320,7 +362,7 @@ export class WechatDaemon {
       case "lookup":
         return this.store.findSessionByPath(command.sessionPath) || null;
       case "reload":
-        this.reload();
+        await this.reload();
         return { ok: true };
       case "shutdown":
         setTimeout(() => void this.stop(), 50);
@@ -379,6 +421,14 @@ export class WechatDaemon {
     }
   }
 
+  private async waitForWorkers(): Promise<void> {
+    const deadline = Date.now() + 15_000;
+    while ((this.processing || this.sending || this.controlRunning) && Date.now() < deadline) await sleep(50);
+    if (this.processing || this.sending || this.controlRunning) {
+      this.log("warn", "shutdown timed out waiting for workers", { processing: this.processing, sending: this.sending, controlRunning: this.controlRunning });
+    }
+  }
+
   async stop(): Promise<void> {
     if (this.abortController.signal.aborted) return;
     this.abortController.abort();
@@ -390,8 +440,9 @@ export class WechatDaemon {
     }
     await this.ipc?.stop();
     await this.sessions?.stop();
+    await this.waitForWorkers();
     this.store.close();
-    if (existsSync(this.paths.pidFile)) unlinkSync(this.paths.pidFile);
+    this.releaseSingleton();
     this.log("info", "daemon stopped");
   }
 }

@@ -58,4 +58,26 @@ describe("Pi RPC client", () => {
       else process.env.PI_SESSION_NAME = oldSessionName;
     }
   });
+
+  it("cleans up the pending run after a prompt rejection", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-wechat-rpc-reject-"));
+    dirs.push(dir);
+    const fixture = resolve("tests/fixtures/fake-pi.mjs");
+    chmodSync(fixture, 0o755);
+    const client = new RpcClient({
+      cliPath: process.execPath,
+      args: [fixture],
+      cwd: dir,
+      env: { ...process.env, FAKE_PI_SESSION_DIR: dir, FAKE_PI_REJECT_FIRST_PROMPT: "1" },
+      requestTimeoutMs: 5_000,
+    });
+    try {
+      await client.start();
+      await assert.rejects(() => client.runPrompt("first", 5_000), /fake prompt failure/);
+      const result = await client.runPrompt("second", 5_000);
+      assert.equal(result.text, "echo:second");
+    } finally {
+      await client.stop();
+    }
+  });
 });

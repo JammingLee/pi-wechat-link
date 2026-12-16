@@ -3,6 +3,7 @@ import { createInterface } from "node:readline";
 
 let sessionFile = process.env.FAKE_PI_INITIAL_SESSION || "/tmp/fake-pi-initial.jsonl";
 let lastAssistantText = "";
+let promptCount = 0;
 const rl = createInterface({ input: process.stdin });
 
 function send(value) {
@@ -77,6 +78,11 @@ rl.on("line", (line) => {
       ] });
       break;
     case "prompt": {
+      promptCount++;
+      if (promptCount === 1 && process.env.FAKE_PI_REJECT_FIRST_PROMPT === "1") {
+        send({ id, type: "response", command: command.type, success: false, error: "fake prompt failure" });
+        return;
+      }
       const text = `echo:${command.message}`;
       lastAssistantText = text;
       send({ id, type: "response", command: command.type, success: true, data: { disposition: "started" } });

@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.1] - 2026-12-16
+
+### Fixed
+
+- 增加 daemon 单实例锁，避免多个进程同时轮询和写数据库。
+- 安全重载配置前停止旧 Pi RPC，避免会话与租约泄漏。
+- 优雅停止时先中止 RPC，再等待工作线程退出后关闭 SQLite。
+- owner 策略在缺少扫码用户 ID 时默认拒绝，不再放行陌生消息。
+- Pi prompt 被拒绝时清理等待监听器和定时器。
+- macOS LaunchAgent 与 Linux systemd 固定 `PI_CLI_PATH` 和 PATH；修复 macOS 停止后无法再次启动的问题。
+
 ## [0.2.0] - 2026-12-16
 
 ### Added

@@ -20,6 +20,26 @@ function workspace(): string {
   return resolve(process.env.PI_WECHAT_WORKSPACE || homedir());
 }
 
+function resolvePiCli(): string {
+  if (process.env.PI_CLI_PATH && existsSync(process.env.PI_CLI_PATH)) return process.env.PI_CLI_PATH;
+  const result = spawnSync("sh", ["-c", "command -v pi"], { encoding: "utf8" });
+  return result.status === 0 && result.stdout.trim() ? result.stdout.trim() : "pi";
+}
+
+function serviceEnvironment(): Record<string, string> {
+  const paths = getPaths();
+  return {
+    PI_WECHAT_HOME: paths.home,
+    PI_WECHAT_WORKSPACE: workspace(),
+    PI_CLI_PATH: resolvePiCli(),
+    PATH: [dirname(process.execPath), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", process.env.PATH || ""].filter(Boolean).join(":"),
+  };
+}
+
+function plistEnvironmentXml(environment: Record<string, string>): string {
+  return Object.entries(environment).map(([key, value]) => `    <key>${xmlEscape(key)}</key><string>${xmlEscape(value)}</string>`).join("\n");
+}
+
 function isLinux(): boolean {
   return process.platform === "linux";
 }
@@ -38,6 +58,7 @@ export function installService(): string {
   if (process.platform === "darwin") {
     const plistPath = join(homedir(), "Library", "LaunchAgents", `${MAC_LABEL}.plist`);
     mkdirSync(dirname(plistPath), { recursive: true });
+    const environment = serviceEnvironment();
     const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -52,7 +73,7 @@ export function installService(): string {
   <key>WorkingDirectory</key><string>${xmlEscape(workspace())}</string>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>PI_WECHAT_WORKSPACE</key><string>${xmlEscape(workspace())}</string>
+${plistEnvironmentXml(environment)}
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -78,6 +99,8 @@ export function installService(): string {
   if (!isLinux()) throw new Error(`Service installation is not supported on ${process.platform}`);
   const unitPath = join(homedir(), ".config", "systemd", "user", LINUX_UNIT);
   mkdirSync(dirname(unitPath), { recursive: true });
+  const environment = serviceEnvironment();
+  const environmentLines = Object.entries(environment).map(([key, value]) => `Environment=${key}=${value}`).join("\n");
   const unit = `[Unit]
 Description=Pi WeChat Link
 After=network-online.target
@@ -87,7 +110,7 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=${workspace()}
 ExecStart=${process.execPath} ${cliPath()} run
-Environment=PI_WECHAT_WORKSPACE=${workspace()}
+${environmentLines}
 Restart=always
 RestartSec=5
 NoNewPrivileges=true
@@ -121,8 +144,16 @@ export function uninstallService(): string {
 
 export function startService(): void {
   if (process.platform === "darwin") {
-    const result = spawnSync("launchctl", ["kickstart", `gui/${process.getuid?.() ?? 0}/${MAC_LABEL}`], { encoding: "utf8" });
-    if (result.status !== 0) throw new Error(result.stderr || "launchctl kickstart failed");
+    const domain = `gui/${process.getuid?.() ?? 0}`;
+    const loaded = spawnSync("launchctl", ["print", `${domain}/${MAC_LABEL}`], { stdio: "ignore" });
+    if (loaded.status === 0) {
+      const result = spawnSync("launchctl", ["kickstart", `${domain}/${MAC_LABEL}`], { encoding: "utf8" });
+      if (result.status !== 0) throw new Error(result.stderr || "launchctl kickstart failed");
+    } else {
+      const plistPath = join(homedir(), "Library", "LaunchAgents", `${MAC_LABEL}.plist`);
+      const result = spawnSync("launchctl", ["bootstrap", domain, plistPath], { encoding: "utf8" });
+      if (result.status !== 0) throw new Error(result.stderr || "launchctl bootstrap failed");
+    }
     return;
   }
   if (isDocker()) throw new Error("Docker mode is supervised by the container; use `docker restart` or the Compose project.");
@@ -140,6 +171,17 @@ export function stopService(): void {
 }
 
 export function restartService(): void {
+  if (process.platform === "darwin") {
+    const domain = `gui/${process.getuid?.() ?? 0}`;
+    const loaded = spawnSync("launchctl", ["print", `${domain}/${MAC_LABEL}`], { stdio: "ignore" });
+    if (loaded.status === 0) {
+      const result = spawnSync("launchctl", ["kickstart", "-k", `${domain}/${MAC_LABEL}`], { encoding: "utf8" });
+      if (result.status !== 0) throw new Error(result.stderr || "launchctl kickstart failed");
+    } else {
+      startService();
+    }
+    return;
+  }
   stopService();
   startService();
 }

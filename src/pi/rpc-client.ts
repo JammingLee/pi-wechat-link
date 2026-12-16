@@ -231,7 +231,13 @@ export class RpcClient {
       };
     });
 
-    const disposition = await this.prompt(message);
+    let disposition: { disposition: string };
+    try {
+      disposition = await this.prompt(message);
+    } catch (error) {
+      cancelWait?.();
+      throw error;
+    }
     if (disposition.disposition === "handled") {
       cancelWait?.();
     } else {
