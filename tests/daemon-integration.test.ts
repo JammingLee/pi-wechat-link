@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -15,7 +15,7 @@ afterEach(() => {
   for (const fn of cleanup.splice(0).reverse()) fn();
 });
 
-async function waitFor(check: () => boolean, timeoutMs = 8_000): Promise<void> {
+async function waitFor(check: () => boolean, timeoutMs = 25_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!check()) {
     if (Date.now() > deadline) throw new Error("condition timed out");
@@ -34,6 +34,20 @@ describe("daemon integration", () => {
 
     let polls = 0;
     const sent: string[] = [];
+    const messages = [
+      "hello",
+      "/name 测试会话",
+      "/model",
+      "/thinking high",
+      "/status",
+      "/usage",
+      "/prompts",
+      "/skills",
+      "/resume",
+      "/new",
+      "/template hi",
+      "/unknown",
+    ];
     const server: Server = createServer((request, response) => {
       let body = "";
       request.setEncoding("utf8");
@@ -42,24 +56,19 @@ describe("daemon integration", () => {
         const url = request.url || "";
         if (url.includes("getupdates")) {
           polls++;
-          if (polls === 1) {
-            response.writeHead(200, { "Content-Type": "application/json" });
-            response.end(JSON.stringify({
-              ret: 0,
-              get_updates_buf: "cursor-1",
-              msgs: [{
-                message_id: "100",
-                from_user_id: "owner@im.wechat",
-                context_token: "context-1",
-                item_list: [{ type: 1, text_item: { text: "hello" } }],
-              }],
-            }));
-          } else {
-            setTimeout(() => {
-              response.writeHead(200, { "Content-Type": "application/json" });
-              response.end(JSON.stringify({ ret: 0, get_updates_buf: "cursor-1", msgs: [] }));
-            }, 100);
-          }
+          const index = polls - 1;
+          const text = messages[index];
+          response.writeHead(200, { "Content-Type": "application/json" });
+          response.end(JSON.stringify({
+            ret: 0,
+            get_updates_buf: `cursor-${polls}`,
+            msgs: text === undefined ? [] : [{
+              message_id: String(100 + index),
+              from_user_id: "owner@im.wechat",
+              context_token: `context-${index + 1}`,
+              item_list: [{ type: 1, text_item: { text } }],
+            }],
+          }));
           return;
         }
         if (url.includes("getconfig")) {
@@ -90,11 +99,14 @@ describe("daemon integration", () => {
     const oldEnv = { ...process.env };
     process.env.PI_WECHAT_HOME = dir;
     process.env.PI_WECHAT_WORKSPACE = dir;
+    process.env.PI_CODING_AGENT_SESSION_DIR = join(dir, "sessions");
     process.env.PI_CLI_PATH = wrapper;
     cleanup.push(() => {
       process.env = oldEnv;
     });
     const paths = getPaths();
+    mkdirSync(paths.sessionDir, { recursive: true });
+    writeFileSync(join(paths.sessionDir, "history.jsonl"), `${JSON.stringify({ type: "session", version: 3, id: "history-id", timestamp: new Date().toISOString(), cwd: dir })}\n${JSON.stringify({ type: "message", id: "u1", parentId: null, timestamp: new Date().toISOString(), message: { role: "user", content: "历史消息", timestamp: Date.now() } })}\n`);
     saveConfig(paths.configFile, { ...DEFAULT_CONFIG, accountId: "account", baseUrl, dmPolicy: "owner" });
     saveAccount(paths.accountFile, {
       accountId: "account",
@@ -110,8 +122,19 @@ describe("daemon integration", () => {
     const daemon = new WechatDaemon();
     await daemon.start();
     cleanup.push(() => daemon.stop());
-    await waitFor(() => sent.includes("echo:hello"));
+    await waitFor(() => sent.includes("未知命令。发送 /commands 查看支持的命令，或 /prompts 查看 Pi 模板。"));
     assert.ok(sent.includes("✅ Pi 微信桥接已重新连接。"));
+    assert.ok(sent.includes("echo:hello"));
+    assert.ok(sent.includes("会话已命名为：测试会话"));
+    assert.ok(sent.some((text) => text.includes("可用模型") && text.includes("fake/model-1")));
+    assert.ok(sent.includes("已切换思考强度：high"));
+    assert.ok(sent.some((text) => text.includes("工作区：")));
+    assert.ok(sent.some((text) => text.includes("输入 Token：10")));
+    assert.ok(sent.some((text) => text.includes("/template")));
+    assert.ok(sent.some((text) => text.includes("/skill:demo")));
+    assert.ok(sent.some((text) => text.includes("最近会话")));
+    assert.ok(sent.some((text) => text.includes("已新建当前微信会话")));
+    assert.ok(sent.includes("echo:/template hi"));
     const status = (await ipcRequest(paths.socketFile, { type: "status" })) as { queue: { sessions: number; pending: number } };
     assert.equal(status.queue.sessions, 1);
     assert.equal(status.queue.pending, 0);

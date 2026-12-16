@@ -4,7 +4,7 @@ import type { GetUpdatesResponse, ILinkMessage, SendMessageResponse } from "../t
 export const ILINK_BASE_URL = "https://ilinkai.weixin.qq.com";
 export const CDN_BASE_URL = "https://novac2c.cdn.weixin.qq.com/c2c";
 export const PROTOCOL_VERSION = "2.4.10";
-export const CLIENT_VERSION = "0.1.2";
+export const CLIENT_VERSION = "0.2.0";
 export const CHANNEL_VERSION = `${PROTOCOL_VERSION}/pi-wechat-link-${CLIENT_VERSION}`;
 export const BOT_AGENT = `PiWechatLink/${CLIENT_VERSION}`;
 

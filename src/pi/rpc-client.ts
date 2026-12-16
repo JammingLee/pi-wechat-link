@@ -148,6 +148,40 @@ export class RpcClient {
     return this.request<void>("set_session_name", { name });
   }
 
+  getAvailableModels(): Promise<Array<{ provider: string; id: string; contextWindow: number; reasoning: boolean }>> {
+    return this.request("get_available_models");
+  }
+
+  setModel(provider: string, modelId: string): Promise<{ provider: string; id: string }> {
+    return this.request("set_model", { provider, modelId });
+  }
+
+  getAvailableThinkingLevels(): Promise<string[]> {
+    return this.request("get_available_thinking_levels");
+  }
+
+  setThinkingLevel(level: string): Promise<void> {
+    return this.request("set_thinking_level", { level });
+  }
+
+  getSessionStats(): Promise<{
+    sessionFile?: string;
+    sessionId: string;
+    userMessages: number;
+    assistantMessages: number;
+    toolCalls: number;
+    totalMessages: number;
+    tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; totalTokens: number };
+    cost: number;
+    contextUsage?: { tokens: number; contextWindow: number; percent: number };
+  }> {
+    return this.request("get_session_stats");
+  }
+
+  getCommands(): Promise<Array<{ name: string; description?: string; source: "extension" | "prompt" | "skill" }>> {
+    return this.request("get_commands");
+  }
+
   async prompt(message: string): Promise<{ disposition: string }> {
     return this.request<{ disposition: string }>("prompt", { message });
   }

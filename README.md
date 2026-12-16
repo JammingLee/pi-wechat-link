@@ -15,6 +15,7 @@
 - NAS Docker 前台 Supervisor 模式
 - 正在输入状态、长轮询重连、限频退避、token 失效暂停
 - 重启连接后发送微信提醒（可用 `notifyOnStart: false` 关闭）
+- 微信端支持 QQ Link 风格常用斜杠命令与 Pi 模板/技能命令透传
 
 ## 当前边界
 
@@ -140,6 +141,35 @@ node /opt/pi-wechat-link/dist/src/cli.js login
 - 直接使用 Pi 原生 `/resume` 选择微信会话，也会自动完成租约申请。
 - 微信 daemon 未运行时，原生 `/resume` 保持可用，不会被插件拦截。
 - TUI 接管期间，新微信消息进入持久化队列，不并发执行。
+
+## 微信端斜杠命令
+
+直接在微信私聊中发送：
+
+```text
+/help
+/new
+/name 会话名称
+/resume
+/resume 2
+/resume page 2
+/search 关键词
+/status
+/usage
+/model
+/model stepfun/step-5
+/thinking
+/thinking high
+/stop
+/prompts
+/skills
+/workspace
+/logs 50
+/config
+/restart
+```
+
+Pi 扩展命令、Prompt Template 和 Skill 命令会继续透传给 Pi RPC 执行。
 
 ## CLI
 

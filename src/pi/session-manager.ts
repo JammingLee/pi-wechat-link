@@ -72,6 +72,96 @@ export class PiSessionManager {
     return result.text;
   }
 
+  async newPeerSession(peerId: string): Promise<SessionMapping> {
+    const resource = this.leaseResource(peerId);
+    if (!this.store.tryAcquireLease(resource, `worker:${process.pid}`, process.pid)) {
+      throw new Error(`Session is currently owned by a TUI: ${peerId}`);
+    }
+    const rpc = await this.ensureRpc();
+    const result = await rpc.newSession();
+    if (result.cancelled) throw new Error("Pi cancelled session creation");
+    const state = await rpc.getState();
+    if (!state.sessionFile) throw new Error("Pi did not create a persistent session file");
+    const title = `${this.config.sessionTitlePrefix} · ${peerId}`;
+    await rpc.setSessionName(title);
+    const mapping: SessionMapping = { accountId: this.accountId, peerId, sessionPath: state.sessionFile, title, updatedAt: Date.now() };
+    this.store.upsertSession(this.accountId, peerId, mapping.sessionPath, title);
+    this.currentPeer = peerId;
+    this.currentSessionPath = mapping.sessionPath;
+    return mapping;
+  }
+
+  async switchPeerSession(peerId: string, sessionPath: string, title?: string): Promise<SessionMapping> {
+    const resource = this.leaseResource(peerId);
+    if (!this.store.tryAcquireLease(resource, `worker:${process.pid}`, process.pid)) {
+      throw new Error(`Session is currently owned by a TUI: ${peerId}`);
+    }
+    const rpc = await this.ensureRpc();
+    const result = await rpc.switchSession(sessionPath);
+    if (result.cancelled) throw new Error("Pi cancelled session switch");
+    const mapping: SessionMapping = {
+      accountId: this.accountId,
+      peerId,
+      sessionPath,
+      title: title || this.store.getSession(this.accountId, peerId)?.title || `${this.config.sessionTitlePrefix} · ${peerId}`,
+      updatedAt: Date.now(),
+    };
+    await rpc.setSessionName(mapping.title);
+    this.store.upsertSession(this.accountId, peerId, mapping.sessionPath, mapping.title);
+    this.currentPeer = peerId;
+    this.currentSessionPath = mapping.sessionPath;
+    return mapping;
+  }
+
+  async rename(peerId: string, name: string): Promise<string> {
+    await this.ensureSession(peerId);
+    const rpc = await this.ensureRpc();
+    await rpc.setSessionName(name);
+    const mapping = this.store.getSession(this.accountId, peerId);
+    if (mapping) this.store.upsertSession(this.accountId, peerId, mapping.sessionPath, name);
+    return name;
+  }
+
+  async state(peerId: string): Promise<Awaited<ReturnType<RpcClient["getState"]>>> {
+    await this.ensureSession(peerId);
+    return this.ensureRpc().then((rpc) => rpc.getState());
+  }
+
+  async stats(peerId: string): Promise<Awaited<ReturnType<RpcClient["getSessionStats"]>>> {
+    await this.ensureSession(peerId);
+    return this.ensureRpc().then((rpc) => rpc.getSessionStats());
+  }
+
+  async commands(peerId: string): Promise<Awaited<ReturnType<RpcClient["getCommands"]>>> {
+    await this.ensureSession(peerId);
+    return this.ensureRpc().then((rpc) => rpc.getCommands());
+  }
+
+  async models(peerId: string): Promise<Awaited<ReturnType<RpcClient["getAvailableModels"]>>> {
+    await this.ensureSession(peerId);
+    return this.ensureRpc().then((rpc) => rpc.getAvailableModels());
+  }
+
+  async setModel(peerId: string, provider: string, modelId: string): Promise<{ provider: string; id: string }> {
+    await this.ensureSession(peerId);
+    return this.ensureRpc().then((rpc) => rpc.setModel(provider, modelId));
+  }
+
+  async thinkingLevels(peerId: string): Promise<string[]> {
+    await this.ensureSession(peerId);
+    return this.ensureRpc().then((rpc) => rpc.getAvailableThinkingLevels());
+  }
+
+  async setThinkingLevel(peerId: string, level: string): Promise<void> {
+    await this.ensureSession(peerId);
+    return this.ensureRpc().then((rpc) => rpc.setThinkingLevel(level));
+  }
+
+  async stopCurrent(peerId: string): Promise<void> {
+    await this.ensureSession(peerId);
+    return this.ensureRpc().then((rpc) => rpc.abort());
+  }
+
   async releaseForTui(peerId: string): Promise<SessionMapping> {
     const mapping = this.store.getSession(this.accountId, peerId);
     if (!mapping) throw new Error(`No WeChat session found for ${peerId}`);

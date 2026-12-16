@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0] - 2026-12-16
+
+### Added
+
+- 微信端支持 QQ Link 风格常用斜杠命令：`/new`、`/name`、`/resume`、`/search`、`/status`、`/usage`、`/model`、`/thinking`、`/stop`、`/prompts`、`/skills`、`/workspace`、`/logs`、`/config`、`/restart`、`/start`、`/help`。
+- `/resume` 支持列表、编号恢复、分页、名称/ID/路径恢复；`/search` 支持历史会话搜索。
+- Pi 扩展命令、Prompt Template 与 Skill 命令继续透传 Pi RPC 执行。
+
 ## [0.1.2] - 2026-12-16
 
 ### Added

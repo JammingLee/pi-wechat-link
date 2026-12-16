@@ -41,6 +41,41 @@ rl.on("line", (line) => {
     case "set_session_name":
       send({ id, type: "response", command: command.type, success: true });
       break;
+    case "get_available_models":
+      send({ id, type: "response", command: command.type, success: true, data: [
+        { provider: "fake", id: "model-1", contextWindow: 128000, reasoning: false },
+        { provider: "fake", id: "model-2", contextWindow: 128000, reasoning: true },
+      ] });
+      break;
+    case "set_model":
+      send({ id, type: "response", command: command.type, success: true, data: { provider: command.provider, id: command.modelId } });
+      break;
+    case "get_available_thinking_levels":
+      send({ id, type: "response", command: command.type, success: true, data: ["off", "low", "medium", "high"] });
+      break;
+    case "set_thinking_level":
+      send({ id, type: "response", command: command.type, success: true });
+      break;
+    case "get_session_stats":
+      send({ id, type: "response", command: command.type, success: true, data: {
+        sessionFile,
+        sessionId: "fake-session",
+        userMessages: 1,
+        assistantMessages: 1,
+        toolCalls: 0,
+        totalMessages: 2,
+        tokens: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15 },
+        cost: 0.001,
+        contextUsage: { tokens: 15, contextWindow: 128000, percent: 0.01 },
+      } });
+      break;
+    case "get_commands":
+      send({ id, type: "response", command: command.type, success: true, data: [
+        { name: "demo", description: "Demo extension command", source: "extension" },
+        { name: "template", description: "Demo prompt template", source: "prompt" },
+        { name: "skill:demo", description: "Demo skill", source: "skill" },
+      ] });
+      break;
     case "prompt": {
       const text = `echo:${command.message}`;
       lastAssistantText = text;

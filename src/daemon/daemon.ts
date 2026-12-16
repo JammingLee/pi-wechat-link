@@ -18,6 +18,7 @@ import { Store } from "../store/database.js";
 import type { ILinkMessage, IpcCommand, SessionMapping, WechatAccount, WechatConfig } from "../types.js";
 import { appendLog, chunkText, extractText, newId, nowMs, sleep } from "../util.js";
 import { IpcServer } from "./ipc.js";
+import { handleRemoteCommand, newOutboxId, remoteCommandName } from "./commands.js";
 
 export class WechatDaemon {
   private readonly paths: Paths = getPaths();
@@ -160,6 +161,30 @@ export class WechatDaemon {
       return;
     }
 
+    if (text.startsWith("/")) {
+      const handled = await handleRemoteCommand(text, {
+        account,
+        config: this.config,
+        store: this.store,
+        sessions: this.sessions!,
+        paths: this.paths,
+        reply: (target, reply) => this.enqueueReply(target, reply),
+        status: () => this.statusSnapshot(),
+        restart: () => setTimeout(() => void this.stop(), 100),
+      }, peerId);
+      if (handled) {
+        this.store.markDone(id);
+        return;
+      }
+      const commandName = remoteCommandName(text);
+      const commands = await this.sessions!.commands(peerId);
+      if (!commands.some((item) => item.name === commandName)) {
+        this.enqueueReply(peerId, "未知命令。发送 /commands 查看支持的命令，或 /prompts 查看 Pi 模板。");
+        this.store.markDone(id);
+        return;
+      }
+    }
+
     let typingTicket: string | undefined;
     try {
       const config = await getConfig({
@@ -264,20 +289,28 @@ export class WechatDaemon {
     if (this.processing || this.controlRunning) throw new Error("Pi is still busy; cannot hand off the session yet");
   }
 
+  private enqueueReply(peerId: string, text: string): void {
+    for (const chunk of chunkText(text)) this.store.enqueueOutbox(this.account!.accountId, peerId, newOutboxId(), chunk);
+  }
+
+  private statusSnapshot(): unknown {
+    return {
+      daemonPid: process.pid,
+      configured: Boolean(this.account),
+      accountId: this.account?.accountId || "",
+      ownerId: this.account?.userId || "",
+      connected: this.connected,
+      pausedUntil: this.pausedUntil || null,
+      lastError: this.lastError || null,
+      queue: this.store.status(),
+      sessions: this.store.listSessions(),
+    };
+  }
+
   private async handleIpc(command: IpcCommand): Promise<unknown> {
     switch (command.type) {
       case "status":
-        return {
-          daemonPid: process.pid,
-          configured: Boolean(this.account),
-          accountId: this.account?.accountId || "",
-          ownerId: this.account?.userId || "",
-          connected: this.connected,
-          pausedUntil: this.pausedUntil || null,
-          lastError: this.lastError || null,
-          queue: this.store.status(),
-          sessions: this.store.listSessions(),
-        };
+        return this.statusSnapshot();
       case "send":
         return this.sendFromControl(command.text, command.peerId);
       case "resume":
