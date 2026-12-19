@@ -310,6 +310,17 @@ export class Store {
     this.db.prepare("UPDATE outbox SET state = 'pending', attempts = ?, next_attempt = ?, last_error = ?, updated_at = ? WHERE id = ?").run(attempts, nextAttempt, error, nowMs(), id);
   }
 
+  cleanupOutbox(): { deletedSent: number; deletedFailed: number } {
+    const sentCutoff = nowMs() - 7 * 24 * 60 * 60 * 1000;
+    const failedCutoff = nowMs() - 3 * 24 * 60 * 60 * 1000;
+    const deleteSent = this.db.prepare("DELETE FROM outbox WHERE state = 'sent' AND updated_at < ?").run(sentCutoff);
+    const deleteFailed = this.db.prepare("DELETE FROM outbox WHERE state = 'failed' AND updated_at < ?").run(failedCutoff);
+    return {
+      deletedSent: Number(deleteSent.changes),
+      deletedFailed: Number(deleteFailed.changes),
+    };
+  }
+
   status(): { pending: number; processing: number; interrupted: number; outboxPending: number; sessions: number } {
     const count = (table: string, condition: string) => {
       const row = this.db.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE ${condition}`).get() as { count: number };

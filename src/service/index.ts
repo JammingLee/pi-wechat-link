@@ -196,6 +196,24 @@ export function serviceStatus(): string {
   return result.stdout || result.stderr || "not loaded";
 }
 
+function removeStalePid(): void {
+  try {
+    const paths = getPaths();
+    const pidFile = paths.pidFile;
+    if (!existsSync(pidFile)) return;
+    const raw = Number(readFileSync(pidFile, "utf8").trim());
+    if (!Number.isInteger(raw) || raw <= 0) return;
+    try {
+      process.kill(raw, 0);
+    } catch {
+      unlinkSync(pidFile);
+      process.stderr.write(`[pi-wechat-link] removed stale pid file ${pidFile} (pid ${raw})\n`);
+    }
+  } catch {
+    // Ignore cleanup errors.
+  }
+}
+
 export async function supervise(): Promise<void> {
   let stopping = false;
   let child: ReturnType<typeof spawn> | undefined;
@@ -206,6 +224,7 @@ export async function supervise(): Promise<void> {
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
   while (!stopping) {
+    removeStalePid();
     child = spawn(process.execPath, [cliPath(), "run"], { stdio: "inherit", env: process.env });
     const code = await new Promise<number | null>((resolve) => child?.once("exit", resolve));
     if (stopping) break;

@@ -50,7 +50,13 @@ export class IpcServer {
     } catch (error) {
       response = { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
-    if (!socket.destroyed) socket.write(`${JSON.stringify(response)}\n`);
+    if (!socket.destroyed) {
+      try {
+        socket.write(`${JSON.stringify(response)}\n`);
+      } catch {
+        // Client already gone.
+      }
+    }
   }
 
   async stop(): Promise<void> {

@@ -1,5 +1,6 @@
 import { releaseSessionLease } from "pi-bridge-core";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { getPaths, loadConfig, type Paths } from "../config.js";
 import { loadAccount } from "../ilink/account.js";
 import {
@@ -70,16 +71,43 @@ export class WechatDaemon {
     if (existsSync(this.paths.pidFile)) {
       const raw = Number(readFileSync(this.paths.pidFile, "utf8").trim());
       if (Number.isInteger(raw) && raw > 0) {
+        if (raw === process.pid) {
+          throw new Error(`WeChat daemon is already running (pid ${raw})`);
+        }
         try {
           process.kill(raw, 0);
-          throw new Error(`WeChat daemon is already running (pid ${raw})`);
-        } catch (error) {
-          if (error instanceof Error && error.message.startsWith("WeChat daemon is already running")) throw error;
+        } catch {
+          unlinkSync(this.paths.pidFile);
+          this.log("info", "stale pid removed", { pid: raw });
+          writeFileSync(this.paths.pidFile, `${process.pid}\n`, { flag: "wx", mode: 0o600 });
+          return;
         }
+        if (!this.isLikelyWechatDaemon(raw)) {
+          this.log("warn", "pid belongs to another process; removing stale marker", { pid: raw });
+          unlinkSync(this.paths.pidFile);
+          writeFileSync(this.paths.pidFile, `${process.pid}\n`, { flag: "wx", mode: 0o600 });
+          return;
+        }
+        throw new Error(`WeChat daemon is already running (pid ${raw})`);
       }
       unlinkSync(this.paths.pidFile);
     }
     writeFileSync(this.paths.pidFile, `${process.pid}\n`, { flag: "wx", mode: 0o600 });
+  }
+
+  private isLikelyWechatDaemon(pid: number): boolean {
+    try {
+      if (process.platform === "linux" && existsSync(`/proc/${pid}/cmdline`)) {
+        const cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ");
+        return cmdline.includes("pi-wechat-link") || cmdline.includes("wechatctl");
+      }
+      const result = spawnSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8" });
+      if (result.status !== 0 || !result.stdout) return false;
+      const command = result.stdout.trim();
+      return command.includes("pi-wechat-link") || command.includes("wechatctl");
+    } catch {
+      return true;
+    }
   }
 
   private releaseSingleton(): void {
@@ -123,8 +151,20 @@ export class WechatDaemon {
     this.timers.push(setInterval(() => void this.processPending(), 1_000));
     this.timers.push(setInterval(() => void this.processOutbox(), 1_000));
     this.timers.push(setInterval(() => this.sessions?.recoverCrashedTuiLeases(), 5_000));
+    this.timers.push(setInterval(() => this.cleanupOutbox(), 6 * 60 * 60 * 1_000));
     if (this.account) void this.gatewayLoop();
     this.log("info", "daemon started", { pid: process.pid, configured: Boolean(this.account) });
+  }
+
+  private cleanupOutbox(): void {
+    try {
+      const result = this.store.cleanupOutbox();
+      if (result.deletedSent > 0 || result.deletedFailed > 0) {
+        this.log("info", "outbox cleaned up", result);
+      }
+    } catch (error) {
+      this.log("warn", "outbox cleanup failed", { error: String(error) });
+    }
   }
 
   private log(level: string, message: string, fields?: Record<string, unknown>): void {
