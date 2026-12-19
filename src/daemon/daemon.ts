@@ -17,7 +17,7 @@ import {
 } from "../ilink/client.js";
 import { PiSessionManager } from "../pi/session-manager.js";
 import type { PromptImage } from "../pi/rpc-client.js";
-import { downloadFile, downloadImages, downloadVoice } from "../ilink/media.js";
+import { downloadFile, downloadImages, downloadVideoThumbnail, downloadVoice, videoMetadata } from "../ilink/media.js";
 import { Store } from "../store/database.js";
 import type { ILinkMessage, InboundRecord, IpcCommand, SessionMapping, WechatAccount, WechatConfig } from "../types.js";
 import { appendLog, chunkText, extractText, newId, nowMs, sleep } from "../util.js";
@@ -375,7 +375,7 @@ export class WechatDaemon {
     const hasImages = items.some((item) => item.type === 2 && item.image_item);
     const hasVoice = items.some((item) => item.type === 3 && item.voice_item);
     const hasFile = items.some((item) => item.type === 4 && item.file_item) || items.some((item) => item.type === 5 && item.file_item);
-    const hasVideo = items.some((item) => item.type === 6 && item.video_item);
+    const hasVideo = items.some((item) => item.type === 5 && item.video_item);
     const text = extractText(items).trim();
     if (!text && !hasImages && !hasVoice && !hasFile && !hasVideo) {
       this.log("info", "ignored unsupported non-text inbound message", {
@@ -393,12 +393,6 @@ export class WechatDaemon {
       });
       this.store.markDone(record.id);
       return undefined;
-    }
-    if (hasVideo) {
-      this.log("warn", "video message received but not yet supported", {
-        peerId,
-        videoItem: items.filter((item) => item.type === 6 && item.video_item).map((item) => item.video_item),
-      });
     }
     return { record, message, peerId, text, hasImages, hasVoice, hasFile, hasVideo, isCommand: !hasImages && !hasVoice && !hasFile && !hasVideo && text.startsWith("/") };
   }
@@ -447,11 +441,27 @@ export class WechatDaemon {
     const images: PromptImage[] = [];
     const voiceNotes: string[] = [];
     const fileNotes: string[] = [];
+    const videoNotes: string[] = [];
     for (const item of active) {
       if (item.hasVideo) {
-        this.log("warn", "video message not yet supported", { peerId });
-        if (!this.abortController.signal.aborted) this.enqueueReply(peerId, "视频消息暂不支持，请发送图片或文字。");
-        this.store.markDone(item.record.id);
+        try {
+          const videoItem = item.message.item_list?.find((entry) => entry.type === 5 && entry.video_item);
+          if (!videoItem) throw new Error("Video item is missing");
+          const thumbnail = await downloadVideoThumbnail(videoItem, this.config.cdnBaseUrl, this.abortController.signal);
+          const meta = videoMetadata(videoItem);
+          const details = [
+            meta?.size != null ? `${(meta.size / 1024 / 1024).toFixed(1)}MB` : undefined,
+            meta?.duration != null ? `${meta.duration}秒` : undefined,
+            meta?.width != null && meta?.height != null ? `${meta.width}x${meta.height}` : undefined,
+          ].filter(Boolean).join(", ");
+          videoNotes.push(`[视频${details ? `: ${details}` : ""}]`);
+          images.push(thumbnail);
+          usable.push(item);
+        } catch (error) {
+          this.log("warn", "inbound video thumbnail could not be prepared", { peerId, error: error instanceof Error ? error.message : String(error) });
+          if (!this.abortController.signal.aborted) this.enqueueReply(peerId, "视频封面暂时无法读取，请尝试重新发送。");
+          this.store.markDone(item.record.id);
+        }
         continue;
       }
       if (item.hasVoice) {
@@ -494,7 +504,7 @@ export class WechatDaemon {
       }
     }
     if (!usable.length) return false;
-    const promptText = [voiceNotes.join("\n"), fileNotes.join("\n"), usable.map((item) => item.text).filter(Boolean).join("\n")].filter(Boolean).join("\n") || "请描述这张图片。";
+    const promptText = [voiceNotes.join("\n"), fileNotes.join("\n"), videoNotes.join("\n"), usable.map((item) => item.text).filter(Boolean).join("\n")].filter(Boolean).join("\n") || "请描述这张图片。";
     return this.executePrompt(usable, promptText, images);
   }
 

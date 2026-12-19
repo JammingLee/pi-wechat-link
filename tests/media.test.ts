@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createCipheriv } from "node:crypto";
 import { describe, it } from "node:test";
-import { downloadImage, downloadImages } from "../src/ilink/media.js";
+import { downloadImage, downloadImages, downloadVideoThumbnail, videoMetadata } from "../src/ilink/media.js";
 import type { ILinkMessageItem } from "../src/types.js";
 
 const cdnBaseUrl = "https://novac2c.cdn.weixin.qq.com/c2c";
@@ -72,6 +72,33 @@ describe("WeChat image media", () => {
     globalThis.fetch = (async () => { throw new Error("should not fetch"); }) as typeof fetch;
     try {
       await assert.rejects(() => downloadImage({ type: 2, image_item: { media: { full_url: "https://example.com/image.png" } } }, cdnBaseUrl), /outside the configured WeChat CDN/);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("downloads and decrypts a video thumbnail as Pi image content", async () => {
+    const key = Buffer.alloc(16, 9);
+    const cipher = createCipheriv("aes-128-ecb", key, null);
+    const encrypted = Buffer.concat([cipher.update(png), cipher.final()]);
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(encrypted, { status: 200 })) as typeof fetch;
+    try {
+      const item: ILinkMessageItem = {
+        type: 5,
+        video_item: {
+          thumb_media: { full_url: `${cdnBaseUrl}/thumb`, aes_key: key.toString("hex") },
+          video_size: 12 * 1024 * 1024,
+          play_length: 15,
+          thumb_width: 1080,
+          thumb_height: 1920,
+          video_md5: "fixture-md5",
+        },
+      };
+      const result = await downloadVideoThumbnail(item, cdnBaseUrl);
+      assert.equal(result.mimeType, "image/png");
+      assert.deepEqual(Buffer.from(result.data, "base64"), png);
+      assert.deepEqual(videoMetadata(item), { size: 12 * 1024 * 1024, duration: 15, width: 1080, height: 1920, md5: "fixture-md5" });
     } finally {
       globalThis.fetch = originalFetch;
     }

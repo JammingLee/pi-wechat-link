@@ -13,20 +13,18 @@ function isAllowedUrl(url: URL, cdnBaseUrl: string): boolean {
   return url.host === base.host || url.hostname.endsWith(".cdn.weixin.qq.com");
 }
 
-function imageUrl(item: ILinkMessageItem, cdnBaseUrl: string): URL {
-  const media = item.image_item?.media;
+function mediaLocation(media: { full_url?: string; encrypt_query_param?: string } | undefined, cdnBaseUrl: string, label: string): URL {
   const fullUrl = media?.full_url;
-  if (!fullUrl && !media?.encrypt_query_param) throw new Error("Image download location is missing");
+  if (!fullUrl && !media?.encrypt_query_param) throw new Error(`${label} download location is missing`);
   const url = fullUrl ? new URL(fullUrl) : new URL(`${cdnBaseUrl.replace(/\/$/, "")}/download`);
   if (!fullUrl && media?.encrypt_query_param) {
     url.searchParams.set("encrypted_query_param", media.encrypt_query_param);
   }
-  if (!isAllowedUrl(url, cdnBaseUrl)) throw new Error("Image URL is outside the configured WeChat CDN");
+  if (!isAllowedUrl(url, cdnBaseUrl)) throw new Error(`${label} URL is outside the configured WeChat CDN`);
   return url;
 }
 
-function imageKey(item: ILinkMessageItem): Buffer | undefined {
-  const candidates = [item.image_item?.aeskey, item.image_item?.media?.aes_key, item.image_item?.media?.aeskey];
+function parseMediaKey(candidates: Array<string | undefined>, label: string): Buffer | undefined {
   for (const value of candidates) {
     if (typeof value !== "string" || !value) continue;
     if (/^[0-9a-f]{32}$/i.test(value)) return Buffer.from(value, "hex");
@@ -34,7 +32,7 @@ function imageKey(item: ILinkMessageItem): Buffer | undefined {
     if (decoded.length === 16) return decoded;
     const asText = decoded.toString("utf8");
     if (/^[0-9a-f]{32}$/i.test(asText)) return Buffer.from(asText, "hex");
-    throw new Error("Invalid image decryption key");
+    throw new Error(`Invalid ${label.toLowerCase()} decryption key`);
   }
   return undefined;
 }
@@ -81,32 +79,36 @@ function detectMimeType(bytes: Buffer): string | undefined {
   return undefined;
 }
 
-export async function downloadImage(item: ILinkMessageItem, cdnBaseUrl: string, signal?: AbortSignal): Promise<ImageContent> {
-  if (item.type !== 2 || !item.image_item) throw new Error("Inbound item is not an image");
+async function fetchDecryptedMedia(
+  media: { full_url?: string; encrypt_query_param?: string; aes_key?: string; aeskey?: string } | undefined,
+  extraKeys: Array<string | undefined>,
+  label: string,
+  cdnBaseUrl: string,
+  signal?: AbortSignal,
+): Promise<Buffer> {
+  if (!media) throw new Error(`${label} download location is missing`);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   const abort = () => controller.abort();
   signal?.addEventListener("abort", abort, { once: true });
   if (signal?.aborted) controller.abort();
   try {
-    const response = await fetch(imageUrl(item, cdnBaseUrl), { signal: controller.signal, redirect: "error" });
-    if (!response.ok) throw new Error(`Image download failed (HTTP ${response.status})`);
+    const response = await fetch(mediaLocation(media, cdnBaseUrl, label), { signal: controller.signal, redirect: "error" });
+    if (!response.ok) throw new Error(`${label} download failed (HTTP ${response.status})`);
     let bytes = await readLimited(response);
-    const key = imageKey(item);
+    const key = parseMediaKey([...extraKeys, media.aes_key, media.aeskey], label);
     if (key) {
       try {
         const decipher = createDecipheriv("aes-128-ecb", key, null);
         bytes = Buffer.concat([decipher.update(bytes), decipher.final()]);
       } catch {
-        throw new Error("Image decryption failed");
+        throw new Error(`${label} decryption failed`);
       }
     }
-    if (bytes.length > MAX_ENCRYPTED_BYTES) throw new Error("Image exceeds the download size limit");
-    const mimeType = detectMimeType(bytes);
-    if (!mimeType) throw new Error("Downloaded content is not a supported raster image");
-    return { type: "image", data: bytes.toString("base64"), mimeType };
+    if (bytes.length > MAX_ENCRYPTED_BYTES) throw new Error(`${label} exceeds the download size limit`);
+    return bytes;
   } catch (error) {
-    if (controller.signal.aborted) throw new Error(signal?.aborted ? "Image download was cancelled" : "Image download timed out");
+    if (controller.signal.aborted) throw new Error(signal?.aborted ? `${label} download was cancelled` : `${label} download timed out`);
     throw error;
   } finally {
     clearTimeout(timer);
@@ -114,68 +116,44 @@ export async function downloadImage(item: ILinkMessageItem, cdnBaseUrl: string, 
   }
 }
 
-function mediaUrl(media: Record<string, unknown> | undefined, cdnBaseUrl: string): URL {
-  const fullUrl = media?.full_url;
-  if (!fullUrl && !media?.encrypt_query_param) throw new Error("Media download location is missing");
-  const url = fullUrl ? new URL(fullUrl as string) : new URL(`${cdnBaseUrl.replace(/\/$/, "")}/download`);
-  if (!fullUrl && media?.encrypt_query_param) {
-    url.searchParams.set("encrypted_query_param", media?.encrypt_query_param as string);
-  }
-  if (!isAllowedUrl(url, cdnBaseUrl)) throw new Error("Media URL is outside the configured WeChat CDN");
-  return url;
+function toImageContent(bytes: Buffer, label: string): ImageContent {
+  const mimeType = detectMimeType(bytes);
+  if (!mimeType) throw new Error(`Downloaded content is not a supported raster image`);
+  return { type: "image", data: bytes.toString("base64"), mimeType };
 }
 
-function mediaKey(item: ILinkMessageItem): Buffer | undefined {
-  const candidates = [
-    item.image_item?.aeskey,
-    item.image_item?.media?.aes_key,
-    item.image_item?.media?.aeskey,
-    item.voice_item?.media?.aes_key,
-    item.voice_item?.media?.aeskey,
-    item.file_item?.media?.aes_key,
-    item.file_item?.media?.aeskey,
-  ];
-  for (const value of candidates) {
-    if (typeof value !== "string" || !value) continue;
-    if (/^[0-9a-f]{32}$/i.test(value)) return Buffer.from(value, "hex");
-    const decoded = Buffer.from(value, "base64");
-    if (decoded.length === 16) return decoded;
-    const asText = decoded.toString("utf8");
-    if (/^[0-9a-f]{32}$/i.test(asText)) return Buffer.from(asText, "hex");
-    throw new Error("Invalid media decryption key");
-  }
-  return undefined;
+export async function downloadImage(item: ILinkMessageItem, cdnBaseUrl: string, signal?: AbortSignal): Promise<ImageContent> {
+  if (item.type !== 2 || !item.image_item) throw new Error("Inbound item is not an image");
+  const bytes = await fetchDecryptedMedia(item.image_item.media, [item.image_item.aeskey], "Image", cdnBaseUrl, signal);
+  return toImageContent(bytes, "Image");
+}
+
+export async function downloadVideoThumbnail(item: ILinkMessageItem, cdnBaseUrl: string, signal?: AbortSignal): Promise<ImageContent> {
+  if (item.type !== 5 || !item.video_item?.thumb_media) throw new Error("Inbound item is not a video with a thumbnail");
+  const bytes = await fetchDecryptedMedia(item.video_item.thumb_media, [], "Video thumbnail", cdnBaseUrl, signal);
+  return toImageContent(bytes, "Video thumbnail");
+}
+
+export function videoMetadata(item: ILinkMessageItem): { size?: number; duration?: number; width?: number; height?: number; md5?: string } | undefined {
+  if (item.type !== 5 || !item.video_item) return undefined;
+  const number = (value: number | string | undefined): number | undefined => {
+    if (value == null || value === "") return undefined;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+  };
+  return {
+    size: number(item.video_item.video_size),
+    duration: number(item.video_item.play_length),
+    width: number(item.video_item.thumb_width),
+    height: number(item.video_item.thumb_height),
+    md5: item.video_item.video_md5,
+  };
 }
 
 async function downloadMedia(item: ILinkMessageItem, cdnBaseUrl: string, signal?: AbortSignal): Promise<Buffer> {
   const media = item.voice_item?.media || item.file_item?.media || item.image_item?.media;
   if (!media) throw new Error("Media is missing");
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-  const abort = () => controller.abort();
-  signal?.addEventListener("abort", abort, { once: true });
-  if (signal?.aborted) controller.abort();
-  try {
-    const response = await fetch(mediaUrl(media, cdnBaseUrl), { signal: controller.signal, redirect: "error" });
-    if (!response.ok) throw new Error(`Media download failed (HTTP ${response.status})`);
-    let bytes = await readLimited(response);
-    const key = mediaKey(item);
-    if (key) {
-      try {
-        const decipher = createDecipheriv("aes-128-ecb", key, null);
-        bytes = Buffer.concat([decipher.update(bytes), decipher.final()]);
-      } catch {
-        throw new Error("Media decryption failed");
-      }
-    }
-    return bytes;
-  } catch (error) {
-    if (controller.signal.aborted) throw new Error(signal?.aborted ? "Media download was cancelled" : "Media download timed out");
-    throw error;
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener("abort", abort);
-  }
+  return fetchDecryptedMedia(media, [item.image_item?.aeskey], "Media", cdnBaseUrl, signal);
 }
 
 export async function downloadVoice(message: ILinkMessage, cdnBaseUrl: string, signal?: AbortSignal): Promise<Buffer> {

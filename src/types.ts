@@ -28,17 +28,38 @@ export interface WechatAccount {
   savedAt: string;
 }
 
+export interface WechatMedia {
+  aes_key?: string;
+  aeskey?: string;
+  encrypt_query_param?: string;
+  encrypt_type?: number;
+  full_url?: string;
+  url?: string;
+  cdn_url?: string;
+  media_url?: string;
+}
+
 export interface ILinkMessageItem {
   type: number;
   text_item?: { text?: string };
   image_item?: {
     aeskey?: string;
-    media?: { aes_key?: string; aeskey?: string; encrypt_query_param?: string; encrypt_type?: number; full_url?: string; url?: string; cdn_url?: string; media_url?: string };
+    media?: WechatMedia;
     [key: string]: unknown;
   };
-  voice_item?: { text?: string; media?: Record<string, unknown> };
-  file_item?: { file_name?: string; media?: Record<string, unknown> };
-  video_item?: Record<string, unknown>;
+  voice_item?: { text?: string; media?: WechatMedia };
+  file_item?: { file_name?: string; media?: WechatMedia };
+  video_item?: {
+    media?: WechatMedia;
+    thumb_media?: WechatMedia;
+    video_size?: number | string;
+    play_length?: number | string;
+    video_md5?: string;
+    thumb_size?: number | string;
+    thumb_height?: number | string;
+    thumb_width?: number | string;
+    [key: string]: unknown;
+  };
   ref_msg?: Record<string, unknown>;
   msg_id?: string | number;
 }
