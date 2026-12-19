@@ -1,14 +1,18 @@
 import { execFile } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { downloadVideo, imageContentFromBytes } from "./media.js";
 import type { ILinkMessageItem } from "../types.js";
 
+function ffmpegPath(): string {
+  return process.env.PI_WECHAT_FFMPEG || (existsSync("/workspace/bin/ffmpeg") ? "/workspace/bin/ffmpeg" : "ffmpeg");
+}
+
 function extractFrame(input: string, output: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    execFile("ffmpeg", [
+    execFile(ffmpegPath(), [
       "-y",
       "-i", input,
       "-frames:v", "1",
