@@ -378,7 +378,14 @@ export class WechatDaemon {
     const hasVideo = items.some((item) => item.type === 6 && item.video_item);
     const text = extractText(items).trim();
     if (!text && !hasImages && !hasVoice && !hasFile && !hasVideo) {
-      this.log("info", "ignored unsupported non-text inbound message", { peerId });
+      this.log("info", "ignored unsupported non-text inbound message", {
+        peerId,
+        items: items.map((item) => ({
+          type: item.type,
+          fields: Object.keys(item),
+          mediaFields: item.video_item && typeof item.video_item === "object" ? Object.keys(item.video_item) : undefined,
+        })),
+      });
       this.store.markDone(record.id);
       return undefined;
     }
