@@ -280,8 +280,9 @@ export class Store {
 
   tryAcquireLease(resource: string, owner: string, pid: number): boolean {
     return this.transaction(() => {
-      const row = this.db.prepare("SELECT owner, pid FROM leases WHERE resource = ?").get(resource) as { owner: string; pid: number } | undefined;
-      if (row && row.owner !== owner && isProcessAlive(row.pid)) return false;
+      const row = this.db.prepare("SELECT owner, pid, updated_at FROM leases WHERE resource = ?").get(resource) as { owner: string; pid: number; updated_at: number } | undefined;
+      const alive = row ? isProcessAlive(row.pid) && nowMs() - row.updated_at <= 60_000 : false;
+      if (row && row.owner !== owner && alive) return false;
       this.db.prepare(`
         INSERT INTO leases(resource, owner, pid, updated_at) VALUES(?, ?, ?, ?)
         ON CONFLICT(resource) DO UPDATE SET owner = excluded.owner, pid = excluded.pid, updated_at = excluded.updated_at

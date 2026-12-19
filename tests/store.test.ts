@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, it } from "node:test";
 import { Store } from "../src/store/database.js";
 import { refMessageKey, renderRefMessage } from "../src/daemon/ref.js";
@@ -48,6 +49,17 @@ describe("Store", () => {
     assert.equal(renderRefMessage(ref), "原消息");
     store.cacheRefMessage("account", "owner", "quoted-1", ref);
     assert.equal(renderRefMessage(store.getRefMessage("account", "owner", "quoted-1")!), "原消息");
+    store.close();
+  });
+
+  it("reclaims a live-PID lease after its heartbeat expires", () => {
+    const { store, path } = tempStore();
+    assert.equal(store.tryAcquireLease("session:account:owner", "worker:old", process.pid), true);
+    const db = new DatabaseSync(path);
+    db.prepare("UPDATE leases SET updated_at = ? WHERE resource = ?").run(Date.now() - 120_000, "session:account:owner");
+    db.close();
+    assert.equal(store.tryAcquireLease("session:account:owner", "worker:new", process.pid), true);
+    assert.equal(store.getLease("session:account:owner")?.owner, "worker:new");
     store.close();
   });
 

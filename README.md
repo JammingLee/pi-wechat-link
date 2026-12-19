@@ -120,7 +120,7 @@ Mac 睡眠、关机或重启时入口会离线；这是系统行为，无法由�
 NAS 只安装 npm 运行版，不放置源码、构建产物或开发依赖：
 
 ```bash
-pi install npm:pi-wechat-link@0.4.0
+pi install npm:pi-wechat-link@0.4.1
 ```
 
 启动脚本直接调用 Pi 安装目录中的 CLI：

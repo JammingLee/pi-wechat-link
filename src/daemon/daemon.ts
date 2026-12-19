@@ -581,7 +581,6 @@ export class WechatDaemon {
       this.recordSuccess(Date.now() - startedAt, items.length);
       return false;
     } catch (error) {
-      this.recordFailure(items.length);
       return this.handleExecutionError(error, items);
     } finally {
       if (progressTimer) clearTimeout(progressTimer);
@@ -604,6 +603,7 @@ export class WechatDaemon {
       for (const item of items) this.store.markDone(item.record.id);
       return false;
     }
+    this.recordFailure(items.length);
     this.log("error", "inbound processing failed", { ids: items.map((item) => item.record.id), error: String(error) });
     if (peerId && this.isAuthorized(peerId) && !this.abortController.signal.aborted) {
       this.enqueueReply(peerId, error instanceof Error && error.message === "Current model does not support image input"
