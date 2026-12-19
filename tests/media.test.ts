@@ -104,6 +104,33 @@ describe("WeChat image media", () => {
     }
   });
 
+  it("falls back to the encrypted CDN query when a video thumbnail full URL returns 404", async () => {
+    const key = Buffer.alloc(16, 11);
+    const cipher = createCipheriv("aes-128-ecb", key, null);
+    const encrypted = Buffer.concat([cipher.update(png), cipher.final()]);
+    const originalFetch = globalThis.fetch;
+    const requested: string[] = [];
+    globalThis.fetch = (async (input) => {
+      const url = String(input);
+      requested.push(url);
+      if (requested.length === 1) return new Response(null, { status: 404 });
+      const parsed = new URL(url);
+      assert.equal(parsed.pathname, "/c2c/download");
+      assert.equal(parsed.searchParams.get("encrypted_query_param"), "video-query");
+      return new Response(encrypted, { status: 200 });
+    }) as typeof fetch;
+    try {
+      const result = await downloadVideoThumbnail({
+        type: 5,
+        video_item: { thumb_media: { full_url: `${cdnBaseUrl}/stale-thumb`, encrypt_query_param: "video-query", aes_key: key.toString("hex") } },
+      }, cdnBaseUrl);
+      assert.deepEqual(Buffer.from(result.data, "base64"), png);
+      assert.equal(requested.length, 2);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("limits each inbound message to four images", async () => {
     const items = Array.from({ length: 5 }, () => ({ type: 2, image_item: { media: { full_url: `${cdnBaseUrl}/image` } } }));
     await assert.rejects(() => downloadImages(items, cdnBaseUrl), /at most 4 images/);

@@ -24,6 +24,14 @@ function mediaLocation(media: { full_url?: string; encrypt_query_param?: string 
   return url;
 }
 
+function queryMediaLocation(media: { encrypt_query_param?: string }, cdnBaseUrl: string, label: string): URL {
+  if (!media.encrypt_query_param) throw new Error(`${label} encrypted query parameter is missing`);
+  const url = new URL(`${cdnBaseUrl.replace(/\/$/, "")}/download`);
+  url.searchParams.set("encrypted_query_param", media.encrypt_query_param);
+  if (!isAllowedUrl(url, cdnBaseUrl)) throw new Error(`${label} URL is outside the configured WeChat CDN`);
+  return url;
+}
+
 function parseMediaKey(candidates: Array<string | undefined>, label: string): Buffer | undefined {
   for (const value of candidates) {
     if (typeof value !== "string" || !value) continue;
@@ -93,7 +101,11 @@ async function fetchDecryptedMedia(
   signal?.addEventListener("abort", abort, { once: true });
   if (signal?.aborted) controller.abort();
   try {
-    const response = await fetch(mediaLocation(media, cdnBaseUrl, label), { signal: controller.signal, redirect: "error" });
+    let response = await fetch(mediaLocation(media, cdnBaseUrl, label), { signal: controller.signal, redirect: "error" });
+    if (response.status === 404 && media.full_url && media.encrypt_query_param) {
+      await response.body?.cancel();
+      response = await fetch(queryMediaLocation(media, cdnBaseUrl, label), { signal: controller.signal, redirect: "error" });
+    }
     if (!response.ok) throw new Error(`${label} download failed (HTTP ${response.status})`);
     let bytes = await readLimited(response);
     const key = parseMediaKey([...extraKeys, media.aes_key, media.aeskey], label);
