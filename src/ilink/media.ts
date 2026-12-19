@@ -25,10 +25,16 @@ function mediaLocation(media: { full_url?: string; encrypt_query_param?: string 
   return url;
 }
 
-function queryMediaLocation(media: { encrypt_query_param?: string }, cdnBaseUrl: string, label: string): URL {
+function queryMediaLocation(media: { encrypt_query_param?: string }, cdnBaseUrl: string, label: string, fullUrl?: string): URL {
   if (!media.encrypt_query_param) throw new Error(`${label} encrypted query parameter is missing`);
   const url = new URL(`${cdnBaseUrl.replace(/\/$/, "")}/download`);
   url.searchParams.set("encrypted_query_param", media.encrypt_query_param);
+  if (fullUrl) {
+    const source = new URL(fullUrl);
+    for (const [key, value] of source.searchParams) {
+      if (key !== "encrypted_query_param" && key !== "encrypt_query_param") url.searchParams.set(key, value);
+    }
+  }
   if (!isAllowedUrl(url, cdnBaseUrl)) throw new Error(`${label} URL is outside the configured WeChat CDN`);
   return url;
 }
@@ -104,7 +110,7 @@ async function fetchDecryptedMedia(
   try {
     const firstUrl = mediaLocation(media, cdnBaseUrl, label);
     const urls = [firstUrl];
-    if (media.full_url && media.encrypt_query_param) urls.push(queryMediaLocation(media, cdnBaseUrl, label));
+    if (media.full_url && media.encrypt_query_param) urls.push(queryMediaLocation(media, cdnBaseUrl, label, media.full_url));
     let requestUrl = firstUrl;
     let response: Response | undefined;
     const attempts: Array<{ url: string; status: number; queryKeys: string[]; encoded: boolean }> = [];

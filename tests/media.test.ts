@@ -117,12 +117,13 @@ describe("WeChat image media", () => {
       const parsed = new URL(url);
       assert.equal(parsed.pathname, "/c2c/download");
       assert.equal(parsed.searchParams.get("encrypted_query_param"), "video-query");
+      assert.equal(parsed.searchParams.get("taskid"), "video-task");
       return new Response(encrypted, { status: 200 });
     }) as typeof fetch;
     try {
       const result = await downloadVideoThumbnail({
         type: 5,
-        video_item: { thumb_media: { full_url: `${cdnBaseUrl}/stale-thumb`, encrypt_query_param: "video-query", aes_key: key.toString("hex") } },
+        video_item: { thumb_media: { full_url: `${cdnBaseUrl}/stale-thumb?encrypted_query_param=stale&taskid=video-task`, encrypt_query_param: "video-query", aes_key: key.toString("hex") } },
       }, cdnBaseUrl);
       assert.deepEqual(Buffer.from(result.data, "base64"), png);
       assert.equal(requested.length, 2);
