@@ -17,17 +17,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: JammingLee/pi-bridge-core
-          path: pi-bridge-core
+          path: .bridge-core
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
           cache: npm
           cache-dependency-path: |
             package-lock.json
-            pi-bridge-core/package-lock.json
+            .bridge-core/package-lock.json
       - run: npm ci --ignore-scripts
-        working-directory: pi-bridge-core
+        working-directory: .bridge-core
       - run: npm run build
-        working-directory: pi-bridge-core
-      - run: npm ci --ignore-scripts
+        working-directory: .bridge-core
+      - run: npm install --ignore-scripts --package-lock=false --no-save ./.bridge-core
       - run: npm run check
