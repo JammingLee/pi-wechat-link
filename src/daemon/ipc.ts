@@ -67,7 +67,22 @@ export class IpcServer {
   }
 }
 
-export function ipcRequest(socketPath: string, command: IpcCommand, timeoutMs = 40_000): Promise<unknown> {
+export function ipcRequest(socketPath: string, command: IpcCommand, timeoutMs = 40_000, retries = 2): Promise<unknown> {
+  const attempt = async (attemptLeft: number): Promise<unknown> => {
+    try {
+      return await requestWithTimeout(socketPath, command, timeoutMs);
+    } catch (error) {
+      if (attemptLeft > 0 && /timed out|ECONNREFUSED|ENOENT|socket already closed|daemon request failed/i.test(error instanceof Error ? error.message : String(error))) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        return attempt(attemptLeft - 1);
+      }
+      throw error;
+    }
+  };
+  return attempt(retries);
+}
+
+function requestWithTimeout(socketPath: string, command: IpcCommand, timeoutMs: number): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const socket = createConnection(socketPath);
     let buffer = "";

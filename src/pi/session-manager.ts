@@ -12,6 +12,7 @@ export class PiSessionManager {
   private readonly accountId: string;
   private readonly paths: ReturnType<typeof getPaths>;
   private readonly cwd: string;
+  private readonly lastUsed = new Map<string, number>();
 
   constructor(
     private readonly store: Store,
@@ -80,6 +81,7 @@ export class PiSessionManager {
     if (previousPath && previousPath !== mapping.sessionPath) releaseSessionLease(previousPath, this.leaseOwner());
     this.currentPeer = peerId;
     this.currentSessionPath = mapping.sessionPath;
+    this.touchLastUsed(peerId);
     return mapping;
   }
 
@@ -115,6 +117,7 @@ export class PiSessionManager {
     if (previousPath && previousPath !== mapping.sessionPath) releaseSessionLease(previousPath, this.leaseOwner());
     this.currentPeer = peerId;
     this.currentSessionPath = mapping.sessionPath;
+    this.touchLastUsed(peerId);
     return mapping;
   }
 
@@ -263,6 +266,30 @@ export class PiSessionManager {
     for (const mapping of this.store.listSessions()) {
       if (mapping.accountId === this.accountId) this.store.releaseLease(this.leaseResource(mapping.peerId), `worker:${process.pid}`);
     }
+  }
+
+  reclaimIdleSessions(): { reclaimed: number; remaining: number } {
+    const idleThreshold = this.config.workerIdleMs || 30 * 60 * 1000;
+    const now = Date.now();
+    const toRelease: string[] = [];
+    for (const mapping of this.store.listSessions()) {
+      if (mapping.accountId !== this.accountId) continue;
+      const last = this.lastUsed.get(mapping.peerId) ?? mapping.updatedAt;
+      if (now - last >= idleThreshold && mapping.peerId !== this.currentPeer) {
+        toRelease.push(mapping.peerId);
+      }
+    }
+    for (const peerId of toRelease) {
+      const mapping = this.store.getSession(this.accountId, peerId);
+      if (mapping) releaseSessionLease(mapping.sessionPath, this.leaseOwner());
+      this.store.releaseLease(this.leaseResource(peerId), `worker:${process.pid}`);
+      this.lastUsed.delete(peerId);
+    }
+    return { reclaimed: toRelease.length, remaining: this.store.listSessions().filter((m) => m.accountId === this.accountId).length };
+  }
+
+  private touchLastUsed(peerId: string): void {
+    this.lastUsed.set(peerId, Date.now());
   }
 }
 

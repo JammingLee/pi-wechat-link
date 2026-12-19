@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 export function nowMs(): number {
@@ -46,6 +46,15 @@ export function readJson<T>(path: string): T | undefined {
 
 export function appendLog(path: string, level: string, message: string, fields?: Record<string, unknown>): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  try {
+    if (existsSync(path) && statSync(path).size > 5 * 1024 * 1024) {
+      const rotated = `${path}.1`;
+      try { unlinkSync(rotated); } catch {}
+      renameSync(path, rotated);
+    }
+  } catch {
+    // Ignore log rotation errors.
+  }
   const safeFields = (fields ? redact(fields) : {}) as Record<string, unknown>;
   appendFileSync(path, `${JSON.stringify({ time: new Date().toISOString(), level, message, ...safeFields })}\n`, { mode: 0o600 });
 }

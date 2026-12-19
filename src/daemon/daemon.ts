@@ -55,6 +55,13 @@ export class WechatDaemon {
   private startupNotificationQueued = false;
   private readonly queuedNoticePeers = new Set<string>();
   private readonly stoppedPeers = new Set<string>();
+  private readonly metrics = {
+    messagesProcessed: 0,
+    messagesFailed: 0,
+    totalProcessingMs: 0,
+    windowStart: Date.now(),
+    windowMessages: 0,
+  };
 
   constructor() {
     this.acquireSingleton();
@@ -151,9 +158,31 @@ export class WechatDaemon {
     this.timers.push(setInterval(() => void this.processPending(), 1_000));
     this.timers.push(setInterval(() => void this.processOutbox(), 1_000));
     this.timers.push(setInterval(() => this.sessions?.recoverCrashedTuiLeases(), 5_000));
+    this.timers.push(setInterval(() => this.reclaimIdleSessions(), 60_000));
     this.timers.push(setInterval(() => this.cleanupOutbox(), 6 * 60 * 60 * 1_000));
     if (this.account) void this.gatewayLoop();
     this.log("info", "daemon started", { pid: process.pid, configured: Boolean(this.account) });
+  }
+
+  private recordSuccess(durationMs: number, messageCount: number): void {
+    this.metrics.messagesProcessed += messageCount;
+    this.metrics.totalProcessingMs += durationMs;
+    this.metrics.windowMessages += messageCount;
+  }
+
+  private recordFailure(messageCount: number): void {
+    this.metrics.messagesFailed += messageCount;
+  }
+
+  private reclaimIdleSessions(): void {
+    try {
+      const result = this.sessions?.reclaimIdleSessions();
+      if (result && result.reclaimed > 0) {
+        this.log("info", "idle sessions reclaimed", result);
+      }
+    } catch (error) {
+      this.log("warn", "idle session reclaim failed", { error: String(error) });
+    }
   }
 
   private cleanupOutbox(): void {
@@ -402,6 +431,7 @@ export class WechatDaemon {
     const account = this.account;
     const peerId = items[0]?.peerId;
     if (!account || !peerId) return false;
+    const startedAt = Date.now();
     let typingTicket: string | undefined;
     let progressTimer: NodeJS.Timeout | undefined;
     let warningTimer: NodeJS.Timeout | undefined;
@@ -434,8 +464,10 @@ export class WechatDaemon {
       const chunks = chunkText(reply.trim() || "（Pi 未返回文本回复）");
       for (const chunk of chunks) this.store.enqueueOutbox(account.accountId, peerId, newId("wechat"), chunk);
       for (const item of items) this.store.markDone(item.record.id);
+      this.recordSuccess(Date.now() - startedAt, items.length);
       return false;
     } catch (error) {
+      this.recordFailure(items.length);
       return this.handleExecutionError(error, items);
     } finally {
       if (progressTimer) clearTimeout(progressTimer);
@@ -548,6 +580,9 @@ export class WechatDaemon {
   }
 
   private statusSnapshot(): unknown {
+    const now = Date.now();
+    const windowMs = now - this.metrics.windowStart;
+    const windowRate = windowMs > 0 ? (this.metrics.windowMessages / windowMs) * 60_000 : 0;
     return {
       daemonPid: process.pid,
       configured: Boolean(this.account),
@@ -558,6 +593,12 @@ export class WechatDaemon {
       lastError: this.lastError || null,
       queue: this.store.status(),
       sessions: this.store.listSessions(),
+      metrics: {
+        messagesProcessed: this.metrics.messagesProcessed,
+        messagesFailed: this.metrics.messagesFailed,
+        avgProcessingMs: this.metrics.messagesProcessed > 0 ? Math.round(this.metrics.totalProcessingMs / this.metrics.messagesProcessed) : 0,
+        messagesPerMinute: Math.round(windowRate),
+      },
     };
   }
 
