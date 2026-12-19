@@ -107,13 +107,18 @@ async function fetchDecryptedMedia(
     if (media.full_url && media.encrypt_query_param) urls.push(queryMediaLocation(media, cdnBaseUrl, label));
     let requestUrl = firstUrl;
     let response: Response | undefined;
-    const attempts: Array<{ url: string; status: number }> = [];
+    const attempts: Array<{ url: string; status: number; queryKeys: string[]; encoded: boolean }> = [];
     for (let attempt = 0; attempt < 3; attempt++) {
       requestUrl = urls[Math.min(attempt, urls.length - 1)] ?? firstUrl;
       response = await fetch(requestUrl, { signal: controller.signal, redirect: "error" });
       if (response.ok) break;
       const status = response.status;
-      attempts.push({ url: `${requestUrl.origin}${requestUrl.pathname}`, status });
+      attempts.push({
+        url: `${requestUrl.origin}${requestUrl.pathname}`,
+        status,
+        queryKeys: [...requestUrl.searchParams.keys()],
+        encoded: /%[0-9a-f]{2}/i.test(requestUrl.search),
+      });
       await response.body?.cancel();
       if (status === 404 && attempt < 2) {
         await sleep(500 * 2 ** attempt, signal);
