@@ -41,6 +41,9 @@ export interface WechatMedia {
 
 export interface ILinkMessageItem {
   type: number;
+  create_time_ms?: number;
+  update_time_ms?: number;
+  is_completed?: boolean;
   text_item?: { text?: string };
   image_item?: {
     aeskey?: string;

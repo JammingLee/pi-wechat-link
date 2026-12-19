@@ -458,7 +458,16 @@ export class WechatDaemon {
           images.push(thumbnail);
           usable.push(item);
         } catch (error) {
-          this.log("warn", "inbound video thumbnail could not be prepared", { peerId, error: error instanceof Error ? error.message : String(error) });
+          const videoItem = item.message.item_list?.find((entry) => entry.type === 5 && entry.video_item);
+          this.log("warn", "inbound video thumbnail could not be prepared", {
+            peerId,
+            error: error instanceof Error ? error.message : String(error),
+            videoCompleted: videoItem?.is_completed,
+            videoSize: videoItem?.video_item?.video_size,
+            thumbSize: videoItem?.video_item?.thumb_size,
+            hasFullUrl: Boolean(videoItem?.video_item?.thumb_media?.full_url),
+            hasEncryptQueryParam: Boolean(videoItem?.video_item?.thumb_media?.encrypt_query_param),
+          });
           if (!this.abortController.signal.aborted) this.enqueueReply(peerId, "视频封面暂时无法读取，请尝试重新发送。");
           this.store.markDone(item.record.id);
         }
