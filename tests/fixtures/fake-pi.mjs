@@ -4,13 +4,14 @@ import { createInterface } from "node:readline";
 let sessionFile = process.env.FAKE_PI_INITIAL_SESSION || "/tmp/fake-pi-initial.jsonl";
 let lastAssistantText = "";
 let promptCount = 0;
+let promptAborted = false;
 const rl = createInterface({ input: process.stdin });
 
 function send(value) {
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
 
-rl.on("line", (line) => {
+rl.on("line", async (line) => {
   if (!line.trim()) return;
   const command = JSON.parse(line);
   const id = command.id;
@@ -18,6 +19,7 @@ rl.on("line", (line) => {
     case "get_state":
       send({ id, type: "response", command: command.type, success: true, data: {
         sessionFile,
+        model: { provider: "fake", id: "model-1", input: process.env.FAKE_PI_TEXT_ONLY === "1" ? ["text"] : ["text", "image"] },
         sessionId: "fake-session",
         isStreaming: false,
         isCompacting: false,
@@ -79,13 +81,23 @@ rl.on("line", (line) => {
       break;
     case "prompt": {
       promptCount++;
+      promptAborted = false;
+      const delayMs = Number(process.env.FAKE_PI_PROMPT_DELAY_MS || 0);
       if (promptCount === 1 && process.env.FAKE_PI_REJECT_FIRST_PROMPT === "1") {
         send({ id, type: "response", command: command.type, success: false, error: "fake prompt failure" });
         return;
       }
-      const text = `echo:${command.message}`;
+      const imageSummary = Array.isArray(command.images) && command.images.length
+        ? ` [images:${command.images.length}:${command.images.map((image) => image.mimeType).join(",")}]`
+        : "";
+      const text = `echo:${command.message}${imageSummary}`;
       lastAssistantText = text;
       send({ id, type: "response", command: command.type, success: true, data: { disposition: "started" } });
+      if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      if (promptAborted) {
+        send({ type: "agent_settled", aborted: true });
+        return;
+      }
       send({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }], stopReason: "stop" } });
       send({ type: "agent_settled", aborted: false });
       break;
@@ -94,7 +106,9 @@ rl.on("line", (line) => {
       send({ id, type: "response", command: command.type, success: true, data: lastAssistantText || null });
       break;
     case "abort":
+      promptAborted = true;
       send({ id, type: "response", command: command.type, success: true });
+      send({ type: "agent_settled", aborted: true });
       break;
     default:
       send({ id, type: "response", command: command.type, success: false, error: `unsupported ${command.type}` });

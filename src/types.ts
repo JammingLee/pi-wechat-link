@@ -12,6 +12,12 @@ export interface WechatConfig {
   longPollTimeoutMs: number;
   maxSendRetries: number;
   notifyOnStart: boolean;
+  mergeImageWaitMs: number;
+  mergeTextWaitMs: number;
+  mergeMaxBatchMs: number;
+  promptTimeoutMs: number;
+  promptProgressAfterMs: number;
+  promptTimeoutWarningMs: number;
 }
 
 export interface WechatAccount {
@@ -25,7 +31,11 @@ export interface WechatAccount {
 export interface ILinkMessageItem {
   type: number;
   text_item?: { text?: string };
-  image_item?: Record<string, unknown>;
+  image_item?: {
+    aeskey?: string;
+    media?: { aes_key?: string; aeskey?: string; encrypt_query_param?: string; encrypt_type?: number; full_url?: string; url?: string; cdn_url?: string; media_url?: string };
+    [key: string]: unknown;
+  };
   voice_item?: { text?: string; media?: Record<string, unknown> };
   file_item?: { file_name?: string; media?: Record<string, unknown> };
   video_item?: Record<string, unknown>;

@@ -2,8 +2,9 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { SessionMapping } from "./types.js";
 import { getPaths } from "./config.js";
 import { ipcRequest } from "./daemon/ipc.js";
+import { acquireSessionLease, isQqSessionPath, readSessionLease, releaseSessionLease, requestSessionHandoff } from "pi-bridge-core";
 
-let resumeInProgress = false;
+const tuiOwner = `tui:${process.pid}`;
 
 export async function lookupSession(
   socketPath: string,
@@ -20,6 +21,42 @@ export async function lookupSession(
 
 export default function wechatExtension(pi: ExtensionAPI) {
   const socketPath = getPaths().socketFile;
+  const leasedPaths = new Set<string>();
+
+  async function claimTuiLease(sessionPath: string): Promise<void> {
+    const current = readSessionLease(sessionPath);
+    if (current?.owner === tuiOwner) { leasedPaths.add(sessionPath); return; }
+    if (acquireSessionLease(sessionPath, tuiOwner)) { leasedPaths.add(sessionPath); return; }
+    if (current?.owner.startsWith("qq:") && isQqSessionPath(sessionPath)) {
+      const handoff = await requestSessionHandoff(sessionPath, 35_000, { owner: tuiOwner, pid: process.pid });
+      if (!handoff.requested) throw new Error("QQ could not hand off this session");
+      leasedPaths.add(sessionPath);
+      return;
+    }
+    if (!acquireSessionLease(sessionPath, tuiOwner)) {
+      const owner = readSessionLease(sessionPath)?.owner || "another client";
+      throw new Error(`Pi session is currently in use by ${owner}`);
+    }
+    leasedPaths.add(sessionPath);
+  }
+
+  async function releaseTuiLease(sessionPath: string): Promise<void> {
+    try {
+      const mapping = await lookupSession(socketPath, sessionPath);
+      if (mapping && readSessionLease(sessionPath)?.owner === tuiOwner) {
+        await ipcRequest(socketPath, { type: "detach", peerId: mapping.peerId, sessionPath, pid: process.pid }, 10_000);
+      }
+    } finally {
+      releaseSessionLease(sessionPath, tuiOwner);
+      leasedPaths.delete(sessionPath);
+    }
+  }
+
+  async function prepareSession(sessionPath: string, mapping?: SessionMapping | null): Promise<void> {
+    const resolved = mapping === undefined ? await lookupSession(socketPath, sessionPath) : mapping;
+    if (resolved) await ipcRequest(socketPath, { type: "resume", peerId: resolved.peerId, pid: process.pid });
+    await claimTuiLease(sessionPath);
+  }
 
   pi.registerCommand("wechat", {
     description: "Manage the WeChat bridge: status, resume, detach, send, login",
@@ -54,20 +91,19 @@ export default function wechatExtension(pi: ExtensionAPI) {
           case "resume": {
             if (ctx.mode !== "tui") throw new Error("`/wechat resume` requires interactive Pi");
             await ctx.waitForIdle();
-            resumeInProgress = true;
+            const mapping = (await ipcRequest(socketPath, { type: "resume", peerId: value || undefined, pid: process.pid })) as SessionMapping;
+            await claimTuiLease(mapping.sessionPath);
+            let attached = ctx.sessionManager.getSessionFile() === mapping.sessionPath;
             try {
-              const mapping = (await ipcRequest(socketPath, { type: "resume", peerId: value || undefined, pid: process.pid })) as SessionMapping;
-              const current = ctx.sessionManager.getSessionFile();
-              if (current !== mapping.sessionPath) {
+              if (!attached) {
                 const result = await ctx.switchSession(mapping.sessionPath, {
-                  withSession: async (replacement) => replacement.ui.notify(`WeChat session attached: ${mapping.peerId}`, "info"),
+                  withSession: async (replacement) => replacement.ui.notify("WeChat session attached: " + mapping.peerId, "info"),
                 });
                 if (result.cancelled) throw new Error("Pi cancelled the session switch");
-              } else {
-                ctx.ui.notify(`WeChat session attached: ${mapping.peerId}`, "info");
-              }
+                attached = true;
+              } else ctx.ui.notify("WeChat session attached: " + mapping.peerId, "info");
             } finally {
-              resumeInProgress = false;
+              if (!attached) await releaseTuiLease(mapping.sessionPath);
             }
             break;
           }
@@ -76,9 +112,10 @@ export default function wechatExtension(pi: ExtensionAPI) {
             if (!sessionPath) throw new Error("Current Pi session is not persistent");
             const mapping = await lookupSession(socketPath, sessionPath);
             if (!mapping) throw new Error("Current session is not managed by WeChat");
-            await ipcRequest(socketPath, { type: "detach", peerId: mapping.peerId, sessionPath, pid: process.pid });
+            // The shutdown hook runs after the current agent has stopped. Only
+            // then may the background worker reclaim the session file.
             await ctx.newSession({
-              withSession: async (replacement) => replacement.ui.notify(`WeChat session returned to background: ${mapping.peerId}`, "info"),
+              withSession: async (replacement) => replacement.ui.notify("WeChat session returned to background: " + mapping.peerId, "info"),
             });
             break;
           }
@@ -102,36 +139,65 @@ export default function wechatExtension(pi: ExtensionAPI) {
     const sessionPath = ctx.sessionManager.getSessionFile();
     if (!sessionPath) return;
     try {
-      const mapping = await lookupSession(socketPath, sessionPath);
-      if (mapping) await ipcRequest(socketPath, { type: "resume", peerId: mapping.peerId, pid: process.pid });
-    } catch {
-      // The daemon may be stopped; normal Pi use must remain available.
+      await prepareSession(sessionPath);
+    } catch (error) {
+      ctx.ui.notify("Cannot safely attach session: " + (error instanceof Error ? error.message : String(error)), "error");
+      ctx.shutdown();
     }
   });
 
   pi.on("session_before_switch", async (event, ctx) => {
     if (ctx.mode !== "tui" || event.reason !== "resume" || !event.targetSessionFile) return;
     try {
-      const mapping = await lookupSession(socketPath, event.targetSessionFile);
-      if (!mapping) return;
-      if (!ctx.isIdle()) return { cancel: true };
-      await ipcRequest(socketPath, { type: "resume", peerId: mapping.peerId, pid: process.pid });
-      resumeInProgress = true;
+      const target = event.targetSessionFile;
+      const mapping = await lookupSession(socketPath, target);
+      const managed = Boolean(mapping) || isQqSessionPath(target);
+      if (managed && !ctx.isIdle()) {
+        ctx.ui.notify("Wait for the current response before switching sessions", "warning");
+        return { cancel: true };
+      }
+      // Ordinary local sessions keep Pi's native resume flow; only the shared
+      // lease is maintained so the bridge cannot take over a session silently.
+      await prepareSession(target, mapping);
     } catch (error) {
-      return { cancel: true, reason: error instanceof Error ? error.message : String(error) };
+      ctx.ui.notify("Cannot attach session: " + (error instanceof Error ? error.message : String(error)), "error");
+      return { cancel: true };
     }
   });
 
-  pi.on("session_shutdown", async (_event, ctx) => {
-    if (ctx.mode !== "tui" || resumeInProgress) return;
+  pi.on("input", async (_event, ctx) => {
+    if (ctx.mode !== "tui") return;
     const sessionPath = ctx.sessionManager.getSessionFile();
     if (!sessionPath) return;
     try {
-      const mapping = await lookupSession(socketPath, sessionPath);
-      if (!mapping) return;
-      await ipcRequest(socketPath, { type: "detach", peerId: mapping.peerId, sessionPath, pid: process.pid }, 10_000);
-    } catch {
-      // Daemon recovery will reclaim a dead TUI lease.
+      // A cancelled switch can leave a prepared target. Return those leases
+      // before accepting more input in the original session.
+      for (const path of leasedPaths) if (path !== sessionPath) await releaseTuiLease(path);
+      await claimTuiLease(sessionPath);
+    } catch (error) {
+      ctx.ui.notify("Session is unavailable: " + (error instanceof Error ? error.message : String(error)), "error");
+      return { action: "handled" as const };
+    }
+  });
+
+  pi.on("tool_call", async (_event, ctx) => {
+    if (ctx.mode !== "tui") return;
+    const sessionPath = ctx.sessionManager.getSessionFile();
+    if (sessionPath && readSessionLease(sessionPath)?.owner !== tuiOwner) {
+      return { block: true, reason: "Session ownership was lost", terminate: true };
+    }
+  });
+
+  pi.on("session_shutdown", async (event, ctx) => {
+    if (ctx.mode !== "tui" || event.reason === "reload") return;
+    const sessionPath = ctx.sessionManager.getSessionFile();
+    if (!sessionPath || (event.reason === "resume" && event.targetSessionFile === sessionPath)) return;
+    try { await releaseTuiLease(sessionPath); }
+    catch (error) { ctx.ui.notify("WeChat detach failed: " + (error instanceof Error ? error.message : String(error)), "warning"); }
+    if (event.reason === "quit") {
+      for (const path of leasedPaths) {
+        try { await releaseTuiLease(path); } catch {}
+      }
     }
   });
 }

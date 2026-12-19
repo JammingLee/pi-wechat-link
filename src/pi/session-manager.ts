@@ -2,6 +2,8 @@ import { getAgentDir, getPaths } from "../config.js";
 import type { Store } from "../store/database.js";
 import type { SessionMapping, WechatConfig } from "../types.js";
 import { RpcClient } from "./rpc-client.js";
+import type { PromptImage } from "./rpc-client.js";
+import { acquireSessionLease, readSessionLease, releaseSessionLease, transferSessionLease } from "pi-bridge-core";
 
 export class PiSessionManager {
   private rpc?: RpcClient;
@@ -26,6 +28,16 @@ export class PiSessionManager {
     return `session:${this.accountId}:${peerId}`;
   }
 
+  private leaseOwner(): string {
+    return "wechat:" + process.pid;
+  }
+
+  private acquirePathLease(sessionPath: string): void {
+    if (!acquireSessionLease(sessionPath, this.leaseOwner())) {
+      throw new Error("Pi session is already leased by another client");
+    }
+  }
+
   private async ensureRpc(): Promise<RpcClient> {
     if (this.rpc) return this.rpc;
     const rpc = new RpcClient({
@@ -43,31 +55,43 @@ export class PiSessionManager {
     if (!this.store.tryAcquireLease(resource, `worker:${process.pid}`, process.pid)) {
       throw new Error(`Session is currently owned by a TUI: ${peerId}`);
     }
-    const rpc = await this.ensureRpc();
     let mapping = this.store.getSession(this.accountId, peerId);
+    const previousPath = this.currentSessionPath;
+    const rpc = await this.ensureRpc();
     if (!mapping) {
       const result = await rpc.newSession();
       if (result.cancelled) throw new Error("Pi cancelled session creation");
       const state = await rpc.getState();
       if (!state.sessionFile) throw new Error("Pi did not create a persistent session file");
-      const title = `${this.config.sessionTitlePrefix} · ${peerId}`;
+      const title = this.config.sessionTitlePrefix + " · " + peerId;
       await rpc.setSessionName(title);
       mapping = { accountId: this.accountId, peerId, sessionPath: state.sessionFile, title, updatedAt: Date.now() };
+      this.acquirePathLease(mapping.sessionPath);
       this.store.upsertSession(this.accountId, peerId, mapping.sessionPath, title);
     } else if (mapping.sessionPath !== this.currentSessionPath) {
+      this.acquirePathLease(mapping.sessionPath);
       const result = await rpc.switchSession(mapping.sessionPath);
-      if (result.cancelled) throw new Error("Pi cancelled session switch");
+      if (result.cancelled) {
+        releaseSessionLease(mapping.sessionPath, this.leaseOwner());
+        throw new Error("Pi cancelled session switch");
+      }
     }
+    this.acquirePathLease(mapping.sessionPath);
+    if (previousPath && previousPath !== mapping.sessionPath) releaseSessionLease(previousPath, this.leaseOwner());
     this.currentPeer = peerId;
     this.currentSessionPath = mapping.sessionPath;
     return mapping;
   }
 
-  async run(peerId: string, text: string): Promise<string> {
+  async run(peerId: string, text: string, images?: PromptImage[]): Promise<string> {
     const mapping = await this.ensureSession(peerId);
     if (mapping.sessionPath !== this.currentSessionPath) throw new Error("Pi session changed unexpectedly");
     const rpc = await this.ensureRpc();
-    const result = await rpc.runPrompt(text);
+    if (images?.length) {
+      const state = await rpc.getState();
+      if (!state.model?.input?.includes("image")) throw new Error("Current model does not support image input");
+    }
+    const result = await rpc.runPrompt(text, this.config.promptTimeoutMs, images);
     if (result.aborted) throw new Error("Pi prompt was aborted");
     return result.text;
   }
@@ -77,6 +101,7 @@ export class PiSessionManager {
     if (!this.store.tryAcquireLease(resource, `worker:${process.pid}`, process.pid)) {
       throw new Error(`Session is currently owned by a TUI: ${peerId}`);
     }
+    const previousPath = this.currentSessionPath;
     const rpc = await this.ensureRpc();
     const result = await rpc.newSession();
     if (result.cancelled) throw new Error("Pi cancelled session creation");
@@ -85,7 +110,9 @@ export class PiSessionManager {
     const title = `${this.config.sessionTitlePrefix} · ${peerId}`;
     await rpc.setSessionName(title);
     const mapping: SessionMapping = { accountId: this.accountId, peerId, sessionPath: state.sessionFile, title, updatedAt: Date.now() };
+    this.acquirePathLease(mapping.sessionPath);
     this.store.upsertSession(this.accountId, peerId, mapping.sessionPath, title);
+    if (previousPath && previousPath !== mapping.sessionPath) releaseSessionLease(previousPath, this.leaseOwner());
     this.currentPeer = peerId;
     this.currentSessionPath = mapping.sessionPath;
     return mapping;
@@ -96,9 +123,14 @@ export class PiSessionManager {
     if (!this.store.tryAcquireLease(resource, `worker:${process.pid}`, process.pid)) {
       throw new Error(`Session is currently owned by a TUI: ${peerId}`);
     }
+    const previousPath = this.currentSessionPath;
+    this.acquirePathLease(sessionPath);
     const rpc = await this.ensureRpc();
     const result = await rpc.switchSession(sessionPath);
-    if (result.cancelled) throw new Error("Pi cancelled session switch");
+    if (result.cancelled) {
+      if (sessionPath !== previousPath) releaseSessionLease(sessionPath, this.leaseOwner());
+      throw new Error("Pi cancelled session switch");
+    }
     const mapping: SessionMapping = {
       accountId: this.accountId,
       peerId,
@@ -108,6 +140,7 @@ export class PiSessionManager {
     };
     await rpc.setSessionName(mapping.title);
     this.store.upsertSession(this.accountId, peerId, mapping.sessionPath, mapping.title);
+    if (previousPath && previousPath !== sessionPath) releaseSessionLease(previousPath, this.leaseOwner());
     this.currentPeer = peerId;
     this.currentSessionPath = mapping.sessionPath;
     return mapping;
@@ -162,30 +195,48 @@ export class PiSessionManager {
     return this.ensureRpc().then((rpc) => rpc.abort());
   }
 
-  async releaseForTui(peerId: string): Promise<SessionMapping> {
+  async releaseForTui(peerId: string, tuiPid = process.pid): Promise<SessionMapping> {
     const mapping = this.store.getSession(this.accountId, peerId);
     if (!mapping) throw new Error(`No WeChat session found for ${peerId}`);
+    const tuiOwner = `tui:${tuiPid}`;
+    const lease = readSessionLease(mapping.sessionPath);
+    if (lease && lease.owner !== tuiOwner && lease.owner !== this.leaseOwner() && isAlive(lease.pid)) {
+      throw new Error("Pi session is leased by another client");
+    }
+    // Keep the worker's lease until its RPC process has actually exited.
     if (this.currentPeer === peerId || this.currentSessionPath === mapping.sessionPath) {
       const rpc = this.rpc;
+      if (rpc) await rpc.stop();
       this.rpc = undefined;
       this.currentPeer = undefined;
       this.currentSessionPath = undefined;
-      if (rpc) await rpc.stop();
     }
+    const transferred = transferSessionLease(mapping.sessionPath, this.leaseOwner(), tuiOwner, tuiPid) ||
+      acquireSessionLease(mapping.sessionPath, tuiOwner, tuiPid);
+    if (!transferred) throw new Error("Could not transfer the Pi session lease to TUI");
     this.store.releaseLease(this.leaseResource(peerId), `worker:${process.pid}`);
     return mapping;
   }
 
-  async attachAfterTui(peerId: string): Promise<SessionMapping> {
+  async attachAfterTui(peerId: string, tuiPid = process.pid): Promise<SessionMapping> {
     const mapping = this.store.getSession(this.accountId, peerId);
     if (!mapping) throw new Error(`No WeChat session found for ${peerId}`);
     const resource = this.leaseResource(peerId);
     if (!this.store.tryAcquireLease(resource, `worker:${process.pid}`, process.pid)) {
       throw new Error(`Session is still owned by another process: ${peerId}`);
     }
+    const previousPath = this.currentSessionPath;
+    const tuiOwner = `tui:${tuiPid}`;
+    if (!transferSessionLease(mapping.sessionPath, tuiOwner, this.leaseOwner(), process.pid) && !acquireSessionLease(mapping.sessionPath, this.leaseOwner())) {
+      throw new Error(`Could not reclaim the Pi session lease from TUI: ${peerId}`);
+    }
     const rpc = await this.ensureRpc();
     const result = await rpc.switchSession(mapping.sessionPath);
-    if (result.cancelled) throw new Error("Pi cancelled session switch");
+    if (result.cancelled) {
+      releaseSessionLease(mapping.sessionPath, this.leaseOwner());
+      throw new Error("Pi cancelled session switch");
+    }
+    if (previousPath && previousPath !== mapping.sessionPath) releaseSessionLease(previousPath, this.leaseOwner());
     this.currentPeer = peerId;
     this.currentSessionPath = mapping.sessionPath;
     return mapping;
@@ -195,7 +246,7 @@ export class PiSessionManager {
     for (const mapping of this.store.listSessions()) {
       if (mapping.accountId !== this.accountId) continue;
       const lease = this.store.getLease(this.leaseResource(mapping.peerId));
-      if (lease?.owner.startsWith("tui:") && !isAlive(lease.pid)) {
+      if (lease?.owner.startsWith("tui:") && (!isAlive(lease.pid) || readSessionLease(mapping.sessionPath)?.owner !== lease.owner)) {
         this.store.releaseLease(this.leaseResource(mapping.peerId), lease.owner);
       }
     }
@@ -203,10 +254,12 @@ export class PiSessionManager {
 
   async stop(): Promise<void> {
     const rpc = this.rpc;
+    const sessionPath = this.currentSessionPath;
     this.rpc = undefined;
     this.currentPeer = undefined;
     this.currentSessionPath = undefined;
     if (rpc) await rpc.stop();
+    if (sessionPath) releaseSessionLease(sessionPath, this.leaseOwner());
     for (const mapping of this.store.listSessions()) {
       if (mapping.accountId === this.accountId) this.store.releaseLease(this.leaseResource(mapping.peerId), `worker:${process.pid}`);
     }

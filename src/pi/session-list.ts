@@ -20,15 +20,32 @@ function walk(directory: string): string[] {
   return output;
 }
 
-function messageText(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .filter((item): item is { type?: string; text?: string } => Boolean(item) && typeof item === "object")
-    .map((item) => item.text || "")
-    .join(" ")
+function cleanSummaryText(text: string): string {
+  let value = text.trim();
+  const open = value.indexOf("<user_message>");
+  if (open >= 0) {
+    value = value.slice(open + "<user_message>".length);
+    const close = value.indexOf("</user_message>");
+    if (close >= 0) value = value.slice(0, close);
+  } else if (/untrusted remote user's message/i.test(value)) {
+    return "";
+  }
+  return value
+    .replace(/^\[(?:QQ|微信)[^\]]*\]\s*/i, "")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function messageText(content: unknown): string {
+  if (typeof content === "string") return cleanSummaryText(content);
+  if (!Array.isArray(content)) return "";
+  const text = content
+    .filter((item): item is { type?: string; text?: string } => Boolean(item) && typeof item === "object")
+    .map((item) => item.text || "")
+    .join(" ");
+  const cleaned = cleanSummaryText(text);
+  if (cleaned) return cleaned;
+  return content.some((item) => Boolean(item) && typeof item === "object" && (item as { type?: string }).type === "image") ? "[图片]" : "";
 }
 
 export function listWorkspaceSessions(workspace: string, sessionDir: string, limit = 100): PiSessionInfo[] {
@@ -51,7 +68,10 @@ export function listWorkspaceSessions(workspace: string, sessionDir: string, lim
         } catch {
           continue;
         }
-        if (entry.type === "session_info" && typeof entry.name === "string") name = entry.name.trim() || undefined;
+        if (entry.type === "session_info" && typeof entry.name === "string") {
+          const cleaned = cleanSummaryText(entry.name);
+          name = cleaned ? cleaned.slice(0, 160) : undefined;
+        }
         if (entry.type === "message") {
           messageCount++;
           if (!firstMessage && entry.message?.role === "user") firstMessage = messageText(entry.message.content).slice(0, 160);
@@ -90,7 +110,11 @@ export function formatSessionList(sessions: PiSessionInfo[], page = 1, pageSize 
   const entries = sessions.slice(start, start + pageSize);
   const lines = [`最近会话（${currentPage}/${totalPages} 页）：`];
   for (const [index, session] of entries.entries()) {
-    const title = session.name || session.firstMessage || "未命名会话";
+    const name = session.name?.trim();
+    const summary = session.firstMessage?.trim();
+    const title = name && summary && name !== summary && !name.includes(summary) && !summary.includes(name)
+      ? `${name}｜${summary}`
+      : summary || name || "未命名会话";
     lines.push(`${start + index + 1}. ${formatSessionTime(session.modified)}｜${session.messageCount} 条消息｜${title}`);
   }
   lines.push(`发送 /resume 编号恢复会话${currentPage < totalPages ? `；/resume page ${currentPage + 1} 查看下一页` : ""}。`);

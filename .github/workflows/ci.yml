@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: adapter
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: adapter
+      - uses: actions/checkout@v4
+        with:
+          repository: JammingLee/pi-bridge-core
+          path: pi-bridge-core
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: npm
+          cache-dependency-path: |
+            adapter/package-lock.json
+            pi-bridge-core/package-lock.json
+      - run: npm ci --ignore-scripts
+        working-directory: pi-bridge-core
+      - run: npm run build
+        working-directory: pi-bridge-core
+      - run: npm ci --ignore-scripts
+      - run: npm run check

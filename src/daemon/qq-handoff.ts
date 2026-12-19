@@ -1,15 +1,9 @@
 import { acquireSessionLease, isQqSessionPath, qqSessionPaths, releaseSessionLease, requestSessionHandoff } from "pi-bridge-core";
 
-export async function handoffQqSession(sessionPath: string): Promise<void> {
+export async function handoffQqSession(sessionPath: string, owner = `wechat:${process.pid}`, pid = process.pid): Promise<void> {
   if (!isQqSessionPath(sessionPath)) return;
-  const owner = `wechat:${process.pid}`;
-  if (!acquireSessionLease(sessionPath, owner)) throw new Error(`Session is already leased by another bridge: ${sessionPath}`);
-  try {
-    await requestSessionHandoff(sessionPath);
-  } catch (error) {
-    releaseSessionLease(sessionPath, owner);
-    throw error;
-  }
+  const result = await requestSessionHandoff(sessionPath, 35_000, { owner, pid });
+  if (!result.requested && !acquireSessionLease(sessionPath, owner, pid)) throw new Error(`Session is already leased by another bridge: ${sessionPath}`);
 }
 
 export function releaseQqSession(sessionPath: string | undefined): void {

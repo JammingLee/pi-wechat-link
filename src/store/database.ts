@@ -188,6 +188,11 @@ export class Store {
     return row ? mapInbound(row) : undefined;
   }
 
+  listPending(): InboundRecord[] {
+    const rows = this.db.prepare("SELECT * FROM inbound WHERE state = 'pending' ORDER BY created_at, id").all() as unknown as InboundRow[];
+    return rows.map(mapInbound);
+  }
+
   markProcessing(id: number): boolean {
     const result = this.db.prepare("UPDATE inbound SET state = 'processing', updated_at = ? WHERE id = ? AND state = 'pending'").run(nowMs(), id);
     return Number(result.changes) === 1;

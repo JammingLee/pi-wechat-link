@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+- Make the Pi prompt timeout configurable (10-minute default), warn 30 seconds before timeout, send one progress notice for long-running prompts, acknowledge newly queued messages, and process `/stop` urgently during active generation.
+- Keep Pi's native resume flow for ordinary local TUI sessions; only WeChat/QQ managed sessions require idle checks and handoff while silent lease protection remains.
+- Show meaningful `/resume` summaries by stripping remote untrusted-message wrappers and displaying the session name alongside the first real user message.
+- Send a one-time receipt hint when an image-only batch opens, so users know they can continue adding images or text during the merge window.
+- Merge consecutive WeChat messages into one Pi prompt: images wait 8s, text waits 2s, multiple images restart the wait up to a 20s batch cap; timed-out messages become follow-ups and slash commands stay standalone.
+- Download and decrypt official iLink image messages and forward image content through Pi RPC.
+- Reply explicitly on image preparation/model failures rather than silently discarding messages.
+- Protect TUI and background sessions with shared leases; return old leases on native resume and preserve them during reload.
+- Serialize core lease mutations and preserve deferred QQ messages.
+
+
 ## [0.3.1] - 2026-12-16
 
 ### Fixed

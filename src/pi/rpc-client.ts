@@ -21,6 +21,12 @@ export interface PromptResult {
   events: JsonAgentSessionEvent[];
 }
 
+export interface PromptImage {
+  type: "image";
+  data: string;
+  mimeType: string;
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -182,8 +188,8 @@ export class RpcClient {
     return this.request("get_commands");
   }
 
-  async prompt(message: string): Promise<{ disposition: string }> {
-    return this.request<{ disposition: string }>("prompt", { message });
+  async prompt(message: string, images?: PromptImage[]): Promise<{ disposition: string }> {
+    return this.request<{ disposition: string }>("prompt", { message, ...(images?.length ? { images } : {}) });
   }
 
   async getLastAssistantText(): Promise<string | null> {
@@ -194,7 +200,7 @@ export class RpcClient {
     await this.request<void>("abort");
   }
 
-  async runPrompt(message: string, timeoutMs = 300_000): Promise<PromptResult> {
+  async runPrompt(message: string, timeoutMs = 300_000, images?: PromptImage[]): Promise<PromptResult> {
     const events: JsonAgentSessionEvent[] = [];
     let finalText = "";
     let fallbackText = "";
@@ -233,7 +239,7 @@ export class RpcClient {
 
     let disposition: { disposition: string };
     try {
-      disposition = await this.prompt(message);
+      disposition = await this.prompt(message, images);
     } catch (error) {
       cancelWait?.();
       throw error;
@@ -256,12 +262,21 @@ export class RpcClient {
     this.child = undefined;
     if (!child.stdin.destroyed && child.stdin.writable) child.stdin.end();
     const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 10_000))]);
+    const waitForExit = async (timeoutMs: number) => {
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([exited, new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs); })]);
+      } finally { if (timer) clearTimeout(timer); }
+    };
+    await waitForExit(10_000);
     if (child.exitCode === null && child.signalCode === null) {
       child.kill("SIGTERM");
-      await Promise.race([new Promise((resolve) => child.once("exit", resolve)), new Promise((resolve) => setTimeout(resolve, 3_000))]);
+      await waitForExit(3_000);
     }
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGKILL");
+      await exited;
+    }
   }
 
   getStderr(): string {

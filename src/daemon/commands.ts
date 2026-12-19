@@ -224,6 +224,8 @@ export async function handleRemoteCommand(input: string, deps: RemoteCommandDeps
           `长轮询：${deps.config.longPollTimeoutMs}ms`,
           `发送重试：${deps.config.maxSendRetries}`,
           `重启提醒：${deps.config.notifyOnStart ? "开启" : "关闭"}`,
+          `消息合并：图片等待 ${deps.config.mergeImageWaitMs}ms / 文字等待 ${deps.config.mergeTextWaitMs}ms / 整批最长 ${deps.config.mergeMaxBatchMs}ms`,
+          `Pi 任务超时：${deps.config.promptTimeoutMs}ms / 处理中提醒：${deps.config.promptProgressAfterMs}ms / 超时前预警：${deps.config.promptTimeoutWarningMs}ms`,
         ].join("\n"));
         return true;
       case "restart":

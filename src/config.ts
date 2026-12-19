@@ -46,6 +46,12 @@ export const DEFAULT_CONFIG: WechatConfig = {
   longPollTimeoutMs: 35_000,
   maxSendRetries: 4,
   notifyOnStart: true,
+  mergeImageWaitMs: 8_000,
+  mergeTextWaitMs: 2_000,
+  mergeMaxBatchMs: 20_000,
+  promptTimeoutMs: 10 * 60 * 1000,
+  promptProgressAfterMs: 2 * 60 * 1000,
+  promptTimeoutWarningMs: 30_000,
 };
 
 export function loadConfig(path: string): WechatConfig {

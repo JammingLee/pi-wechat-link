@@ -1,3 +1,4 @@
+import { releaseSessionLease } from "pi-bridge-core";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { getPaths, loadConfig, type Paths } from "../config.js";
 import { loadAccount } from "../ilink/account.js";
@@ -14,13 +15,25 @@ import {
   sendTyping,
 } from "../ilink/client.js";
 import { PiSessionManager } from "../pi/session-manager.js";
+import type { PromptImage } from "../pi/rpc-client.js";
+import { downloadImages } from "../ilink/media.js";
 import { Store } from "../store/database.js";
-import type { ILinkMessage, IpcCommand, SessionMapping, WechatAccount, WechatConfig } from "../types.js";
+import type { ILinkMessage, InboundRecord, IpcCommand, SessionMapping, WechatAccount, WechatConfig } from "../types.js";
 import { appendLog, chunkText, extractText, newId, nowMs, sleep } from "../util.js";
 import { IpcServer } from "./ipc.js";
 import { handleRemoteCommand, newOutboxId, remoteCommandName } from "./commands.js";
 import { isAuthorizedPeer } from "./auth.js";
+import { InboundMergeQueue } from "./merge.js";
 import { releaseAllQqSessions } from "./qq-handoff.js";
+
+interface InboundItem {
+  record: InboundRecord;
+  message: ILinkMessage;
+  peerId: string;
+  text: string;
+  hasImages: boolean;
+  isCommand: boolean;
+}
 
 export class WechatDaemon {
   private readonly paths: Paths = getPaths();
@@ -39,6 +52,8 @@ export class WechatDaemon {
   private controlRunning = false;
   private handoffInProgress = false;
   private startupNotificationQueued = false;
+  private readonly queuedNoticePeers = new Set<string>();
+  private readonly stoppedPeers = new Set<string>();
 
   constructor() {
     this.acquireSingleton();
@@ -146,7 +161,16 @@ export class WechatDaemon {
           failures = 0;
           this.connected = true;
           this.lastError = "";
-          this.store.acceptMessages(account.accountId, response.msgs || [], response.get_updates_buf);
+          const accepted = this.store.acceptMessages(account.accountId, response.msgs || [], response.get_updates_buf);
+          void this.handleUrgentStops(accepted);
+          if (this.processing) {
+            for (const peerId of new Set(accepted.map((item) => item.peerId))) {
+              if (this.queuedNoticePeers.has(peerId)) continue;
+              this.queuedNoticePeers.add(peerId);
+              this.enqueueReply(peerId, "已收到你的新消息，当前任务完成后会继续处理。");
+            }
+          }
+          void this.processPending();
           this.queueStartupNotification(account);
         } catch (error) {
           this.connected = false;
@@ -165,50 +189,120 @@ export class WechatDaemon {
     }
   }
 
-  private async processPending(): Promise<void> {
-    if (this.processing || this.controlRunning || this.handoffInProgress || !this.account || this.abortController.signal.aborted) return;
-    this.processing = true;
-    try {
-      while (!this.abortController.signal.aborted && !this.handoffInProgress) {
-        const record = this.store.nextPending();
-        if (!record) break;
-        if (!this.store.markProcessing(record.id)) continue;
-        try {
-          await this.processInbound(record.id, JSON.parse(record.payload) as ILinkMessage);
-        } catch (error) {
-          if (error instanceof Error && error.message.includes("owned by a TUI")) {
-            this.store.markPending(record.id);
-            break;
-          }
-          this.log("error", "inbound processing failed", { id: record.id, error: String(error) });
-          this.store.markDone(record.id);
-        }
+  private async handleUrgentStops(records: InboundRecord[]): Promise<void> {
+    for (const record of records) {
+      let message: ILinkMessage;
+      try {
+        message = JSON.parse(record.payload) as ILinkMessage;
+      } catch {
+        continue;
       }
-    } finally {
-      this.processing = false;
+      const peerId = String(message.from_user_id || "").trim();
+      if (!peerId || extractText(message.item_list).trim().toLowerCase() !== "/stop") continue;
+      this.store.markDone(record.id);
+      if (!this.isAuthorized(peerId)) continue;
+      if (this.processing) this.stoppedPeers.add(peerId);
+      try {
+        await this.sessions!.stopCurrent(peerId);
+        this.enqueueReply(peerId, "已停止当前生成。");
+      } catch (error) {
+        this.log("warn", "stop command failed", { error: String(error) });
+        if (!this.abortController.signal.aborted) this.enqueueReply(peerId, "停止失败，请稍后重试。");
+      }
     }
   }
 
-  private async processInbound(id: number, message: ILinkMessage): Promise<void> {
+  private async processPending(): Promise<void> {
+    if (this.processing || this.controlRunning || this.handoffInProgress || !this.account || this.abortController.signal.aborted) return;
+    this.processing = true;
+    const queue = new InboundMergeQueue<InboundItem>({
+      imageWaitMs: this.config.mergeImageWaitMs,
+      textWaitMs: this.config.mergeTextWaitMs,
+      maxBatchMs: this.config.mergeMaxBatchMs,
+    });
+    const claimed = new Set<number>();
+    let stop = false;
+    try {
+      while (!stop && !this.abortController.signal.aborted && !this.handoffInProgress) {
+        this.ingestPending(claimed, queue);
+        queue.finalizeDue(nowMs());
+        const batch = queue.nextReady();
+        if (batch) {
+          stop = batch.kind === "command"
+            ? await this.executeCommandBatch(batch.items)
+            : await this.executeMergedBatch(batch.items);
+          continue;
+        }
+        const deadline = queue.nextDeadline();
+        if (deadline === undefined) break;
+        const waitMs = Math.min(50, Math.max(0, deadline - nowMs()));
+        if (waitMs > 0) await sleep(waitMs, this.abortController.signal).catch(() => undefined);
+      }
+    } catch (error) {
+      this.log("error", "process pending failed", { error: String(error) });
+    } finally {
+      this.processing = false;
+      this.queuedNoticePeers.clear();
+    }
+  }
+
+  private ingestPending(claimed: Set<number>, queue: InboundMergeQueue<InboundItem>): void {
+    for (const record of this.store.listPending()) {
+      if (claimed.has(record.id)) continue;
+      let message: ILinkMessage;
+      try {
+        message = JSON.parse(record.payload) as ILinkMessage;
+      } catch (error) {
+        this.log("error", "invalid inbound payload", { id: record.id, error: String(error) });
+        this.store.markDone(record.id);
+        continue;
+      }
+      const item = this.describeInbound(record, message);
+      if (!item) continue;
+      claimed.add(record.id);
+      const kind = item.isCommand ? "command" : item.hasImages ? "image" : "text";
+      const opened = queue.push({ peerId: item.peerId, at: record.createdAt, kind, item });
+      const noticeKey = `merge-image-notice:${record.id}`;
+      if (opened && item.hasImages && !item.text && !this.store.getMeta(noticeKey)) {
+        this.enqueueReply(item.peerId, "图片已收到，可继续发送图片或补充文字；等待结束后会自动发送给 Pi。");
+        this.store.setMeta(noticeKey, "1");
+      }
+    }
+  }
+
+  private describeInbound(record: InboundRecord, message: ILinkMessage): InboundItem | undefined {
     const account = this.account;
-    if (!account) throw new Error("WeChat account is not configured");
+    if (!account) return undefined;
     const peerId = String(message.from_user_id || "").trim();
-    if (!peerId) throw new Error("Inbound message has no sender");
+    if (!peerId) {
+      this.log("warn", "ignored inbound message without sender", { id: record.id });
+      this.store.markDone(record.id);
+      return undefined;
+    }
     if (!this.isAuthorized(peerId)) {
       this.log("info", "dropped unauthorized inbound message", { peerId });
-      this.store.markDone(id);
-      return;
+      this.store.markDone(record.id);
+      return undefined;
     }
     if (message.context_token) this.store.setContextToken(account.accountId, peerId, message.context_token);
-    const text = extractText(message.item_list).trim();
-    if (!text) {
-      this.log("info", "ignored non-text inbound message in text-only milestone", { peerId });
-      this.store.markDone(id);
-      return;
+    const items = message.item_list || [];
+    const hasImages = items.some((item) => item.type === 2 && item.image_item);
+    const text = extractText(items).trim();
+    if (!text && !hasImages) {
+      this.log("info", "ignored unsupported non-text inbound message", { peerId });
+      this.store.markDone(record.id);
+      return undefined;
     }
+    return { record, message, peerId, text, hasImages, isCommand: !hasImages && text.startsWith("/") };
+  }
 
-    if (text.startsWith("/")) {
-      const handled = await handleRemoteCommand(text, {
+  private async executeCommandBatch(items: InboundItem[]): Promise<boolean> {
+    const item = items[0];
+    const account = this.account;
+    if (!item || !account) return false;
+    if (!this.store.markProcessing(item.record.id)) return false;
+    try {
+      const handled = await handleRemoteCommand(item.text, {
         account,
         config: this.config,
         store: this.store,
@@ -217,21 +311,60 @@ export class WechatDaemon {
         reply: (target, reply) => this.enqueueReply(target, reply),
         status: () => this.statusSnapshot(),
         restart: () => setTimeout(() => void this.stop(), 100),
-      }, peerId);
+      }, item.peerId);
       if (handled) {
-        this.store.markDone(id);
-        return;
+        this.store.markDone(item.record.id);
+        return false;
       }
-      const commandName = remoteCommandName(text);
-      const commands = await this.sessions!.commands(peerId);
-      if (!commands.some((item) => item.name === commandName)) {
-        this.enqueueReply(peerId, "未知命令。发送 /commands 查看支持的命令，或 /prompts 查看 Pi 模板。");
-        this.store.markDone(id);
-        return;
+      const commandName = remoteCommandName(item.text);
+      const commands = await this.sessions!.commands(item.peerId);
+      if (!commands.some((command) => command.name === commandName)) {
+        this.enqueueReply(item.peerId, "未知命令。发送 /commands 查看支持的命令，或 /prompts 查看 Pi 模板。");
+        this.store.markDone(item.record.id);
+        return false;
+      }
+    } catch (error) {
+      return this.handleExecutionError(error, [item]);
+    }
+    return this.executePrompt([item], item.text, []);
+  }
+
+  private async executeMergedBatch(items: InboundItem[]): Promise<boolean> {
+    const account = this.account;
+    if (!account) return false;
+    const active = items.filter((item) => this.store.markProcessing(item.record.id));
+    const first = active[0];
+    if (!first) return false;
+    const peerId = first.peerId;
+    const usable: InboundItem[] = [];
+    const images: PromptImage[] = [];
+    for (const item of active) {
+      if (!item.hasImages) {
+        usable.push(item);
+        continue;
+      }
+      try {
+        const downloaded = await downloadImages(item.message.item_list, this.config.cdnBaseUrl, this.abortController.signal);
+        images.push(...downloaded);
+        usable.push(item);
+      } catch (error) {
+        this.log("warn", "inbound image could not be prepared", { peerId, error: error instanceof Error ? error.message : String(error) });
+        if (!this.abortController.signal.aborted) this.enqueueReply(peerId, "图片暂时无法读取，请尝试重新发送。");
+        this.store.markDone(item.record.id);
       }
     }
+    if (!usable.length) return false;
+    const promptText = usable.map((item) => item.text).filter(Boolean).join("\n") || "请描述这张图片。";
+    return this.executePrompt(usable, promptText, images);
+  }
 
+  private async executePrompt(items: InboundItem[], promptText: string, promptImages: PromptImage[]): Promise<boolean> {
+    const account = this.account;
+    const peerId = items[0]?.peerId;
+    if (!account || !peerId) return false;
     let typingTicket: string | undefined;
+    let progressTimer: NodeJS.Timeout | undefined;
+    let warningTimer: NodeJS.Timeout | undefined;
     try {
       const config = await getConfig({
         baseUrl: account.baseUrl,
@@ -246,18 +379,55 @@ export class WechatDaemon {
       this.log("debug", "typing start failed", { error: String(error) });
     }
 
+    progressTimer = setTimeout(() => {
+      if (!this.abortController.signal.aborted) this.enqueueReply(peerId, "任务仍在处理中，完成后会自动回复。");
+    }, this.config.promptProgressAfterMs);
+    const warningAfterMs = Math.max(0, this.config.promptTimeoutMs - this.config.promptTimeoutWarningMs);
+    if (warningAfterMs > 0) {
+      warningTimer = setTimeout(() => {
+        if (!this.abortController.signal.aborted) this.enqueueReply(peerId, `任务即将达到 ${Math.ceil(this.config.promptTimeoutMs / 60_000)} 分钟上限；届时会停止，可现在发送 /stop 取消。`);
+      }, warningAfterMs);
+    }
+
     try {
-      const reply = await this.sessions!.run(peerId, text);
+      const reply = await this.sessions!.run(peerId, promptText, promptImages.length ? promptImages : undefined);
       const chunks = chunkText(reply.trim() || "（Pi 未返回文本回复）");
       for (const chunk of chunks) this.store.enqueueOutbox(account.accountId, peerId, newId("wechat"), chunk);
-      this.store.markDone(id);
+      for (const item of items) this.store.markDone(item.record.id);
+      return false;
+    } catch (error) {
+      return this.handleExecutionError(error, items);
     } finally {
+      if (progressTimer) clearTimeout(progressTimer);
+      if (warningTimer) clearTimeout(warningTimer);
       if (typingTicket) {
         await sendTyping({ baseUrl: account.baseUrl, token: account.token, userId: peerId, typingTicket, status: 2, signal: this.abortController.signal }).catch((error) => {
           this.log("debug", "typing stop failed", { error: String(error) });
         });
       }
     }
+  }
+
+  private handleExecutionError(error: unknown, items: InboundItem[]): boolean {
+    if (error instanceof Error && /owned by a TUI|leased by|lease guard/.test(error.message)) {
+      for (const item of items) this.store.markPending(item.record.id);
+      return true;
+    }
+    const peerId = items[0]?.peerId;
+    if (peerId && this.stoppedPeers.delete(peerId)) {
+      for (const item of items) this.store.markDone(item.record.id);
+      return false;
+    }
+    this.log("error", "inbound processing failed", { ids: items.map((item) => item.record.id), error: String(error) });
+    if (peerId && this.isAuthorized(peerId) && !this.abortController.signal.aborted) {
+      this.enqueueReply(peerId, error instanceof Error && error.message === "Current model does not support image input"
+        ? "当前模型不支持图片识别，请用 /model 切换到支持图片的模型后重发。"
+        : error instanceof Error && /prompt timed out after/.test(error.message)
+          ? `任务已达到 ${Math.ceil(this.config.promptTimeoutMs / 60_000)} 分钟上限并已停止，请重新发送。`
+          : "这条消息暂时处理失败，请稍后重试。");
+    }
+    for (const item of items) this.store.markDone(item.record.id);
+    return false;
   }
 
   private queueStartupNotification(account: WechatAccount): void {
@@ -395,8 +565,9 @@ export class WechatDaemon {
     try {
       await this.waitForProcessing();
       const peerId = this.resolvePeer(explicitPeer);
-      const mapping = await this.sessions.releaseForTui(peerId);
+      const mapping = await this.sessions.releaseForTui(peerId, pid);
       if (!this.store.tryAcquireLease(`session:${this.account.accountId}:${peerId}`, `tui:${pid}`, pid)) {
+        releaseSessionLease(mapping.sessionPath, `tui:${pid}`);
         throw new Error(`Could not acquire TUI session lease for ${peerId}`);
       }
       return mapping;
@@ -417,7 +588,7 @@ export class WechatDaemon {
       const lease = this.store.getLease(resource);
       if (lease && lease.owner !== `tui:${pid}`) throw new Error("TUI does not own this session lease");
       this.store.releaseLease(resource, `tui:${pid}`);
-      return await this.sessions.attachAfterTui(mapping.peerId);
+      return await this.sessions.attachAfterTui(mapping.peerId, pid);
     } finally {
       this.handoffInProgress = false;
     }

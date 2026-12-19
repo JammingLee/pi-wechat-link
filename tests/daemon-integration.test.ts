@@ -4,6 +4,7 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, it } from "node:test";
+import { createCipheriv } from "node:crypto";
 import { readSessionLease, startHandoffWatcher } from "pi-bridge-core";
 import { DEFAULT_CONFIG, getPaths, saveConfig } from "../src/config.js";
 import { WechatDaemon } from "../src/daemon/daemon.js";
@@ -49,6 +50,8 @@ describe("daemon integration", () => {
       "/new",
       "/template hi",
       "/unknown",
+      "",
+      "",
     ];
     const server: Server = createServer((request, response) => {
       let body = "";
@@ -56,6 +59,13 @@ describe("daemon integration", () => {
       request.on("data", (chunk) => { body += chunk; });
       request.on("end", () => {
         const url = request.url || "";
+        if (request.method === "GET" && url.includes("/c2c/download")) {
+          const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jNioAAAAASUVORK5CYII=", "base64");
+          const encrypted = createCipheriv("aes-128-ecb", Buffer.alloc(16, 7), null);
+          response.writeHead(200, { "Content-Type": "application/octet-stream" });
+          response.end(Buffer.concat([encrypted.update(png), encrypted.final()]));
+          return;
+        }
         if (url.includes("getupdates")) {
           polls++;
           const index = polls - 1;
@@ -68,7 +78,11 @@ describe("daemon integration", () => {
               message_id: String(100 + index),
               from_user_id: "owner@im.wechat",
               context_token: `context-${index + 1}`,
-              item_list: [{ type: 1, text_item: { text } }],
+              item_list: index === 14
+                ? [{ type: 2, image_item: {} }]
+                : index === 13
+                ? [{ type: 2, image_item: { aeskey: Buffer.alloc(16, 7).toString("hex"), media: { full_url: `${baseUrl}/c2c/download?encrypted_query_param=fixture` } } }]
+                : [{ type: 1, text_item: { text } }],
             }],
           }));
           return;
@@ -119,7 +133,7 @@ describe("daemon integration", () => {
     let handoffs = 0;
     const stopHandoff = startHandoffWatcher(() => { handoffs++; }, 20);
     cleanup.push(stopHandoff);
-    saveConfig(paths.configFile, { ...DEFAULT_CONFIG, accountId: "account", baseUrl, dmPolicy: "owner" });
+    saveConfig(paths.configFile, { ...DEFAULT_CONFIG, accountId: "account", baseUrl, cdnBaseUrl: `${baseUrl}/c2c`, dmPolicy: "owner", mergeImageWaitMs: 120, mergeTextWaitMs: 60, mergeMaxBatchMs: 500 });
     saveAccount(paths.accountFile, {
       accountId: "account",
       token: "token",
@@ -134,7 +148,7 @@ describe("daemon integration", () => {
     const daemon = new WechatDaemon();
     await daemon.start();
     cleanup.push(() => daemon.stop());
-    await waitFor(() => sent.includes("未知命令。发送 /commands 查看支持的命令，或 /prompts 查看 Pi 模板。"));
+    await waitFor(() => sent.includes("未知命令。发送 /commands 查看支持的命令，或 /prompts 查看 Pi 模板。") && sent.some((text) => text.includes("[images:1:image/png]")) && sent.includes("图片暂时无法读取，请尝试重新发送。"));
     assert.ok(sent.includes("✅ Pi 微信桥接已重新连接。"));
     assert.ok(sent.includes("echo:hello"));
     assert.ok(sent.includes("会话已命名为：测试会话"));
@@ -147,6 +161,8 @@ describe("daemon integration", () => {
     assert.ok(sent.some((text) => text.includes("最近会话")));
     assert.ok(sent.some((text) => text.includes("已新建当前微信会话")));
     assert.ok(sent.includes("echo:/template hi"));
+    assert.ok(sent.includes("echo:请描述这张图片。 [images:1:image/png]"));
+    assert.ok(sent.includes("图片暂时无法读取，请尝试重新发送。"));
     assert.ok(handoffs >= 1);
     assert.equal(readSessionLease(historyPath), undefined);
     const status = (await ipcRequest(paths.socketFile, { type: "status" })) as { queue: { sessions: number; pending: number } };
