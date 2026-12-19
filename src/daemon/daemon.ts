@@ -35,6 +35,7 @@ interface InboundItem {
   hasImages: boolean;
   hasVoice: boolean;
   hasFile: boolean;
+  hasVideo: boolean;
   isCommand: boolean;
 }
 
@@ -374,13 +375,20 @@ export class WechatDaemon {
     const hasImages = items.some((item) => item.type === 2 && item.image_item);
     const hasVoice = items.some((item) => item.type === 3 && item.voice_item);
     const hasFile = items.some((item) => item.type === 4 && item.file_item) || items.some((item) => item.type === 5 && item.file_item);
+    const hasVideo = items.some((item) => item.type === 6 && item.video_item);
     const text = extractText(items).trim();
-    if (!text && !hasImages && !hasVoice && !hasFile) {
+    if (!text && !hasImages && !hasVoice && !hasFile && !hasVideo) {
       this.log("info", "ignored unsupported non-text inbound message", { peerId });
       this.store.markDone(record.id);
       return undefined;
     }
-    return { record, message, peerId, text, hasImages, hasVoice, hasFile, isCommand: !hasImages && !hasVoice && !hasFile && text.startsWith("/") };
+    if (hasVideo) {
+      this.log("warn", "video message received but not yet supported", {
+        peerId,
+        videoItem: items.filter((item) => item.type === 6 && item.video_item).map((item) => item.video_item),
+      });
+    }
+    return { record, message, peerId, text, hasImages, hasVoice, hasFile, hasVideo, isCommand: !hasImages && !hasVoice && !hasFile && !hasVideo && text.startsWith("/") };
   }
 
   private async executeCommandBatch(items: InboundItem[]): Promise<boolean> {
@@ -428,6 +436,12 @@ export class WechatDaemon {
     const voiceNotes: string[] = [];
     const fileNotes: string[] = [];
     for (const item of active) {
+      if (item.hasVideo) {
+        this.log("warn", "video message not yet supported", { peerId });
+        if (!this.abortController.signal.aborted) this.enqueueReply(peerId, "视频消息暂不支持，请发送图片或文字。");
+        this.store.markDone(item.record.id);
+        continue;
+      }
       if (item.hasVoice) {
         try {
           const voice = await downloadVoice(item.message, this.config.cdnBaseUrl, this.abortController.signal);
