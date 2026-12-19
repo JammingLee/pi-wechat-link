@@ -5,7 +5,12 @@
 ## 当前能力
 
 - 微信扫码登录，凭据本地保存（`0600`）
-- 文本和图片私聊自动转发给 Pi，最终文字回复自动发回微信（本地修复版，待 NAS 验收）
+- 文本、图片、语音、文件和视频私聊自动转发给 Pi，最终文字回复自动发回微信
+- 图片：官方 iLink AES-128-ECB 解密，每条最多 4 张、下载上限约 10 MB
+- 视频：下载主文件并用 ffmpeg 提取最多 4 个场景关键帧，同时发送大小、时长和分辨率
+- 语音：优先使用消息自带转写文本；没有文本时用 ffmpeg + whisper 转成中文
+- 文件：文本直接读取，PDF/Office 等通过 markitdown 提取内容（最多 50,000 字符）
+- 引用消息：缓存 `ref_msg` 内容，并支持按消息 ID 恢复
 - 连续消息合并：先图后文、先文后图、多图与连续文字按等待窗口合并为一个 Pi 问题；图片等待 8 秒、文字等待 2 秒、整批最长 20 秒，超时后作为同一会话的后续追问，`/new`、`/resume` 等命令单独处理；纯图片首批到达时发送一次“已收到、可继续补充”的提示
 - 每个微信用户独立映射到 Pi 持久会话
 - SQLite 持久化游标、收件箱、去重记录、`context_token` 和发件箱
@@ -21,8 +26,9 @@
 
 ## 当前边界
 
-- 支持文本与图片输入；图片识别要求当前 Pi 模型支持 image 输入，每条最多 4 张、下载上限约 10 MB。
-- 图片下载或解密失败、模型不支持图片时会明确回复；语音、视频、文件输入尚未支持。
+- 支持文本、图片、语音、文件和视频输入；图片/视频识别要求当前 Pi 模型支持 image 输入。
+- 语音转写需要 `whisper`，视频关键帧需要 `ffmpeg`，文档解析需要 `markitdown`；缺少工具时会明确回复，不影响其他消息。
+- 图片识别每条最多 4 张、下载上限约 10 MB；视频下载上限约 50 MB。
 - 不支持群聊；官方能力只声明 direct。
 - 不保证主动推送；回复依赖最新 `context_token`。
 - 同一个 iLink 账号不要在两台设备同时轮询。
@@ -34,8 +40,23 @@
 - Pi `>=1.10.0`
 - 微信手机端可用 ClawBot 插件
 - macOS 或 Linux
+- 可选运行时工具：`ffmpeg`、`whisper`、`markitdown`（NAS 技能环境已提供文档解析工具）
 
 ## 安装
+
+推荐直接安装到 Pi：
+
+```bash
+pi install npm:pi-wechat-link@latest
+```
+
+仅安装 CLI：
+
+```bash
+npx --yes --package=pi-wechat-link@latest wechatctl login
+```
+
+源码开发安装（仅 Mac 开发环境）：
 
 ```bash
 cd ~/Documents/Projects/pi-wechat-link
@@ -96,36 +117,31 @@ Mac 睡眠、关机或重启时入口会离线；这是系统行为，无法由�
 
 ## NAS / Docker
 
-把项目放到 NAS 持久目录，例如：
-
-```text
-/volume3/docker/pi-wechat-link
-```
-
-构建后，在现有 `pi-agent` 容器启动链中加入：
+NAS 只安装 npm 运行版，不放置源码、构建产物或开发依赖：
 
 ```bash
-node /opt/pi-wechat-link/dist/src/cli.js supervise
+pi install npm:pi-wechat-link@0.4.0
+```
+
+启动脚本直接调用 Pi 安装目录中的 CLI：
+
+```bash
+WECHAT_CLI=/root/.pi/agent/npm/node_modules/pi-wechat-link/dist/src/cli.js
+ln -sf "$WECHAT_CLI" /usr/local/bin/wechatctl
+node "$WECHAT_CLI" supervise
 ```
 
 Compose 挂载示例：
 
 ```yaml
 volumes:
-  - /volume3/docker/pi-wechat-link:/opt/pi-wechat-link:ro
   - /volume3/docker/pi-agent/config:/root/.pi/agent
   - /volume3/docker/pi-agent/workspace:/workspace
 environment:
   PI_WECHAT_WORKSPACE: /workspace
 ```
 
-注意：不要覆盖现有 QQ 和天气任务的启动命令。应由同一个 Supervisor 依次管理这些进程，或把 `wechatctl supervise` 加入现有启动脚本。
-
-登录：
-
-```bash
-node /opt/pi-wechat-link/dist/src/cli.js login
-```
+注意：不要覆盖现有 QQ 和天气任务的启动命令。视频运行时需要 `ffmpeg`，可放在 `/workspace/bin/ffmpeg` 并通过 `PI_WECHAT_FFMPEG` 指定。
 
 ## Pi 命令
 
@@ -214,6 +230,10 @@ wechatctl supervise
 | `PI_CLI_PATH` | 自定义 `pi` 可执行文件路径 |
 | `PI_CODING_AGENT_DIR` | Pi Agent 配置目录 |
 | `PI_CODING_AGENT_SESSION_DIR` | Pi 会话目录 |
+| `PI_WECHAT_FFMPEG` | 自定义 ffmpeg 路径 |
+| `PI_WECHAT_WHISPER` | 自定义 whisper 路径 |
+| `PI_WECHAT_MARKITDOWN` | 自定义 markitdown 路径 |
+| `PI_WECHAT_PYTHON` | 自定义 Python 路径（SILK 语音转换） |
 
 `config.json` 可调项：`mergeImageWaitMs`（默认 `8000`）、`mergeTextWaitMs`（默认 `2000`）、`mergeMaxBatchMs`（默认 `20000`）、`promptTimeoutMs`（Pi 单次任务硬超时，默认 `600000`）、`promptProgressAfterMs`（长任务处理中提醒时间，默认 `120000`）和 `promptTimeoutWarningMs`（超时前预警时间，默认 `30000`）。Pi 超时后会中止任务，不会自动重跑；运行期间新消息会收到一次排队提示，`/stop` 会优先中止当前生成。
 

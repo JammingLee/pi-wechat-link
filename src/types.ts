@@ -39,6 +39,14 @@ export interface WechatMedia {
   media_url?: string;
 }
 
+export interface RefMessage {
+  title?: string;
+  message_id?: string | number;
+  msg_id?: string | number;
+  message_item?: ILinkMessageItem;
+  [key: string]: unknown;
+}
+
 export interface ILinkMessageItem {
   type: number;
   create_time_ms?: number;
@@ -63,7 +71,7 @@ export interface ILinkMessageItem {
     thumb_width?: number | string;
     [key: string]: unknown;
   };
-  ref_msg?: Record<string, unknown>;
+  ref_msg?: RefMessage;
   msg_id?: string | number;
 }
 

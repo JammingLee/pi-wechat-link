@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { Store } from "../src/store/database.js";
+import { refMessageKey, renderRefMessage } from "../src/daemon/ref.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -38,6 +39,16 @@ describe("Store", () => {
     assert.equal(reopened.nextPending(), undefined);
     assert.equal(reopened.status().interrupted, 1);
     reopened.close();
+  });
+
+  it("persists quoted messages and resolves them by ID", () => {
+    const { store } = tempStore();
+    const ref = { message_id: "quoted-1", message_item: { type: 1, text_item: { text: "原消息" } } };
+    assert.equal(refMessageKey(ref), "quoted-1");
+    assert.equal(renderRefMessage(ref), "原消息");
+    store.cacheRefMessage("account", "owner", "quoted-1", ref);
+    assert.equal(renderRefMessage(store.getRefMessage("account", "owner", "quoted-1")!), "原消息");
+    store.close();
   });
 
   it("persists context tokens, sessions, leases, and outbox retries", () => {

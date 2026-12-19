@@ -3,5 +3,6 @@ dist/
 *.log
 *.sqlite
 *.sqlite-*
+soak-reports/
 .config/
 .runtime/

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { ILinkMessage, InboundRecord, SessionMapping } from "../types.js";
+import type { ILinkMessage, InboundRecord, RefMessage, SessionMapping } from "../types.js";
 import { isProcessAlive, nowMs } from "../util.js";
 
 interface InboundRow {
@@ -79,6 +79,14 @@ export class Store {
         token TEXT NOT NULL,
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (account_id, peer_id)
+      );
+      CREATE TABLE IF NOT EXISTS ref_messages (
+        message_key TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        peer_id TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (account_id, peer_id, message_key)
       );
       CREATE TABLE IF NOT EXISTS inbound (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -220,6 +228,21 @@ export class Store {
   recoverSendingOutbox(): number {
     const result = this.db.prepare("UPDATE outbox SET state = 'pending', attempts = 0, next_attempt = 0, last_error = NULL, updated_at = ? WHERE state = 'sending'").run(nowMs());
     return Number(result.changes);
+  }
+
+  cacheRefMessage(accountId: string, peerId: string, key: string, ref: RefMessage): void {
+    const timestamp = nowMs();
+    this.db.prepare(`
+      INSERT INTO ref_messages(message_key, account_id, peer_id, payload, created_at) VALUES(?, ?, ?, ?, ?)
+      ON CONFLICT(account_id, peer_id, message_key) DO UPDATE SET payload = excluded.payload, created_at = excluded.created_at
+    `).run(key, accountId, peerId, JSON.stringify(ref), timestamp);
+    this.db.prepare("DELETE FROM ref_messages WHERE rowid NOT IN (SELECT rowid FROM ref_messages ORDER BY created_at DESC LIMIT 1000)").run();
+  }
+
+  getRefMessage(accountId: string, peerId: string, key: string): RefMessage | undefined {
+    const row = this.db.prepare("SELECT payload FROM ref_messages WHERE account_id = ? AND peer_id = ? AND message_key = ?").get(accountId, peerId, key) as { payload: string } | undefined;
+    if (!row) return undefined;
+    try { return JSON.parse(row.payload) as RefMessage; } catch { return undefined; }
   }
 
   setContextToken(accountId: string, peerId: string, token: string): void {

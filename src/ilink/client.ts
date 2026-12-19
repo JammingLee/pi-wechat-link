@@ -4,7 +4,7 @@ import type { GetUpdatesResponse, ILinkMessage, SendMessageResponse } from "../t
 export const ILINK_BASE_URL = "https://ilinkai.weixin.qq.com";
 export const CDN_BASE_URL = "https://novac2c.cdn.weixin.qq.com/c2c";
 export const PROTOCOL_VERSION = "2.4.10";
-export const CLIENT_VERSION = "0.3.1";
+export const CLIENT_VERSION = "0.4.0";
 export const CHANNEL_VERSION = `${PROTOCOL_VERSION}/pi-wechat-link-${CLIENT_VERSION}`;
 export const BOT_AGENT = `PiWechatLink/${CLIENT_VERSION}`;
 
@@ -38,6 +38,28 @@ export function isRateLimit(error: unknown): boolean {
 
 export function isSessionNotReady(error: unknown): boolean {
   return error instanceof ILinkError && isRateLimit(error) && /unknown error|prepare failed/i.test(error.message);
+}
+
+export function explainILinkError(error: unknown): string {
+  if (!(error instanceof ILinkError)) return error instanceof Error ? error.message : String(error);
+  if (isStaleToken(error)) return "微信登录已失效，请重新扫码登录（/login）。";
+  if (isRateLimit(error)) return isSessionNotReady(error)
+    ? "微信会话尚未就绪或触发限流，请稍后重试。"
+    : "请求过于频繁，请稍后重试。";
+  if (error.kind === "timeout") return "微信接口超时，请稍后重试。";
+  if (error.kind === "network") return "网络连接失败，请检查 NAS 网络后重试。";
+  if (error.kind === "aborted") return "请求已取消。";
+  if (error.kind === "http") {
+    const status = Number(error.message.match(/HTTP\s+(\d+)/i)?.[1]);
+    if (status === 401 || status === 403) return "微信接口鉴权失败，请重新扫码登录（/login）。";
+    if (status === 404) return "微信资源不存在或已过期，请重新发送。";
+    if (status === 429) return "请求过于频繁，请稍后重试。";
+    if (status >= 500) return "微信服务暂时不可用，请稍后重试。";
+    return "微信接口请求失败，请稍后重试。";
+  }
+  if (error.kind === "protocol") return "微信接口返回异常，请稍后重试。";
+  const code = error.ret ?? error.errcode;
+  return code == null ? "微信接口请求失败，请稍后重试。" : `微信接口错误（${code}），请稍后重试。`;
 }
 
 interface RequestOptions {

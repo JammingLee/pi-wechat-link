@@ -7,6 +7,7 @@ import {
   getConfig,
   getUpdates,
   ILinkError,
+  explainILinkError,
   isRateLimit,
   isSessionNotReady,
   isStaleToken,
@@ -17,8 +18,10 @@ import {
 } from "../ilink/client.js";
 import { PiSessionManager } from "../pi/session-manager.js";
 import type { PromptImage } from "../pi/rpc-client.js";
-import { downloadFile, downloadImages, downloadVoice, videoMetadata } from "../ilink/media.js";
-import { downloadVideoFrame } from "../ilink/video.js";
+import { downloadFile, downloadImages, videoMetadata } from "../ilink/media.js";
+import { transcribeVoice } from "../ilink/voice.js";
+import { downloadVideoFrames } from "../ilink/video.js";
+import { extractFileContent } from "../ilink/file.js";
 import { Store } from "../store/database.js";
 import type { ILinkMessage, InboundRecord, IpcCommand, SessionMapping, WechatAccount, WechatConfig } from "../types.js";
 import { appendLog, chunkText, extractText, newId, nowMs, sleep } from "../util.js";
@@ -27,12 +30,14 @@ import { handleRemoteCommand, newOutboxId, remoteCommandName } from "./commands.
 import { isAuthorizedPeer } from "./auth.js";
 import { InboundMergeQueue } from "./merge.js";
 import { releaseAllQqSessions } from "./qq-handoff.js";
+import { refMessageKey, renderRefMessage } from "./ref.js";
 
 interface InboundItem {
   record: InboundRecord;
   message: ILinkMessage;
   peerId: string;
   text: string;
+  refText: string;
   hasImages: boolean;
   hasVoice: boolean;
   hasFile: boolean;
@@ -373,12 +378,28 @@ export class WechatDaemon {
     }
     if (message.context_token) this.store.setContextToken(account.accountId, peerId, message.context_token);
     const items = message.item_list || [];
+    const refTexts: string[] = [];
+    for (const item of items) {
+      const ref = item.ref_msg;
+      if (!ref) continue;
+      const key = refMessageKey(ref);
+      if (ref.message_item) {
+        refTexts.push(renderRefMessage(ref));
+        if (key) this.store.cacheRefMessage(account.accountId, peerId, key, ref);
+      } else if (key) {
+        const cached = this.store.getRefMessage(account.accountId, peerId, key);
+        if (cached) refTexts.push(renderRefMessage(cached));
+      } else {
+        refTexts.push(renderRefMessage(ref));
+      }
+    }
+    const refText = refTexts.filter(Boolean).length ? `[引用消息]\n${refTexts.filter(Boolean).join("\n")}` : "";
     const hasImages = items.some((item) => item.type === 2 && item.image_item);
     const hasVoice = items.some((item) => item.type === 3 && item.voice_item);
     const hasFile = items.some((item) => item.type === 4 && item.file_item) || items.some((item) => item.type === 5 && item.file_item);
     const hasVideo = items.some((item) => item.type === 5 && item.video_item);
     const text = extractText(items).trim();
-    if (!text && !hasImages && !hasVoice && !hasFile && !hasVideo) {
+    if (!text && !refText && !hasImages && !hasVoice && !hasFile && !hasVideo) {
       this.log("info", "ignored unsupported non-text inbound message", {
         peerId,
         items: items.map((item) => {
@@ -395,7 +416,7 @@ export class WechatDaemon {
       this.store.markDone(record.id);
       return undefined;
     }
-    return { record, message, peerId, text, hasImages, hasVoice, hasFile, hasVideo, isCommand: !hasImages && !hasVoice && !hasFile && !hasVideo && text.startsWith("/") };
+    return { record, message, peerId, text, refText, hasImages, hasVoice, hasFile, hasVideo, isCommand: !hasImages && !hasVoice && !hasFile && !hasVideo && text.startsWith("/") };
   }
 
   private async executeCommandBatch(items: InboundItem[]): Promise<boolean> {
@@ -448,7 +469,7 @@ export class WechatDaemon {
         try {
           const videoItem = item.message.item_list?.find((entry) => entry.type === 5 && entry.video_item);
           if (!videoItem) throw new Error("Video item is missing");
-          const frame = await downloadVideoFrame(videoItem, this.config.cdnBaseUrl, this.abortController.signal);
+          const frames = await downloadVideoFrames(videoItem, this.config.cdnBaseUrl, this.abortController.signal);
           const meta = videoMetadata(videoItem);
           const details = [
             meta?.size != null ? `${(meta.size / 1024 / 1024).toFixed(1)}MB` : undefined,
@@ -456,7 +477,7 @@ export class WechatDaemon {
             meta?.width != null && meta?.height != null ? `${meta.width}x${meta.height}` : undefined,
           ].filter(Boolean).join(", ");
           videoNotes.push(`[视频${details ? `: ${details}` : ""}]`);
-          images.push(frame);
+          images.push(...frames.slice(0, Math.max(0, 4 - images.length)));
           usable.push(item);
         } catch (error) {
           const videoItem = item.message.item_list?.find((entry) => entry.type === 5 && entry.video_item);
@@ -478,13 +499,12 @@ export class WechatDaemon {
       }
       if (item.hasVoice) {
         try {
-          const voice = await downloadVoice(item.message, this.config.cdnBaseUrl, this.abortController.signal);
-          const note = item.text || `[语音消息 ${voice.length} 字节]`;
+          const note = item.text || await transcribeVoice(item.message, this.config.cdnBaseUrl, this.abortController.signal);
           voiceNotes.push(note);
           usable.push(item);
         } catch (error) {
           this.log("warn", "inbound voice could not be prepared", { peerId, error: error instanceof Error ? error.message : String(error) });
-          if (!this.abortController.signal.aborted) this.enqueueReply(peerId, "语音暂时无法读取，请尝试重新发送。");
+          if (!this.abortController.signal.aborted) this.enqueueReply(peerId, "语音暂时无法转写，请尝试重新发送或改为文字。");
           this.store.markDone(item.record.id);
         }
         continue;
@@ -492,7 +512,8 @@ export class WechatDaemon {
       if (item.hasFile) {
         try {
           const file = await downloadFile(item.message, this.config.cdnBaseUrl, this.abortController.signal);
-          fileNotes.push(`[文件: ${file.name} ${file.data.length} 字节]`);
+          const content = await extractFileContent(file.name, file.data);
+          fileNotes.push(`[文件: ${file.name} ${file.data.length} 字节${content ? `\n<attachment_text>\n${content}\n</attachment_text>` : "；内容暂不支持解析"}]`);
           usable.push(item);
         } catch (error) {
           this.log("warn", "inbound file could not be prepared", { peerId, error: error instanceof Error ? error.message : String(error) });
@@ -516,7 +537,7 @@ export class WechatDaemon {
       }
     }
     if (!usable.length) return false;
-    const promptText = [voiceNotes.join("\n"), fileNotes.join("\n"), videoNotes.join("\n"), usable.map((item) => item.text).filter(Boolean).join("\n")].filter(Boolean).join("\n") || "请描述这张图片。";
+    const promptText = [voiceNotes.join("\n"), fileNotes.join("\n"), videoNotes.join("\n"), usable.map((item) => [item.refText, item.text].filter(Boolean).join("\n")).filter(Boolean).join("\n")].filter(Boolean).join("\n") || "请描述这张图片。";
     return this.executePrompt(usable, promptText, images);
   }
 
@@ -589,7 +610,7 @@ export class WechatDaemon {
         ? "当前模型不支持图片识别，请用 /model 切换到支持图片的模型后重发。"
         : error instanceof Error && /prompt timed out after/.test(error.message)
           ? `任务已达到 ${Math.ceil(this.config.promptTimeoutMs / 60_000)} 分钟上限并已停止，请重新发送。`
-          : "这条消息暂时处理失败，请稍后重试。");
+          : error instanceof ILinkError ? explainILinkError(error) : "这条消息暂时处理失败，请稍后重试。");
     }
     for (const item of items) this.store.markDone(item.record.id);
     return false;
