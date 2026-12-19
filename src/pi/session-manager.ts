@@ -272,12 +272,14 @@ export class PiSessionManager {
     const idleThreshold = this.config.workerIdleMs || 30 * 60 * 1000;
     const now = Date.now();
     const toRelease: string[] = [];
-    for (const mapping of this.store.listSessions()) {
-      if (mapping.accountId !== this.accountId) continue;
-      const last = this.lastUsed.get(mapping.peerId) ?? mapping.updatedAt;
-      if (now - last >= idleThreshold && mapping.peerId !== this.currentPeer) {
-        toRelease.push(mapping.peerId);
+    for (const [peerId, last] of this.lastUsed) {
+      if (peerId === this.currentPeer || now - last < idleThreshold) continue;
+      const mapping = this.store.getSession(this.accountId, peerId);
+      if (!mapping) {
+        this.lastUsed.delete(peerId);
+        continue;
       }
+      toRelease.push(peerId);
     }
     for (const peerId of toRelease) {
       const mapping = this.store.getSession(this.accountId, peerId);
