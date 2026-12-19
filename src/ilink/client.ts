@@ -208,6 +208,26 @@ export async function getUpdates(params: {
   }
 }
 
+function stripMarkdown(text: string): string {
+  return text
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/\*{3}(.+?)\*{3}/g, "$1")
+    .replace(/\*{2}(.+?)\*{2}/g, "$1")
+    .replace(/\*(.+?)\*/g, "$1")
+    .replace(/_{3}(.+?)_{3}/g, "$1")
+    .replace(/_{2}(.+?)_{2}/g, "$1")
+    .replace(/_(.+?)_/g, "$1")
+    .replace(/`{3,}[\s\S]*?`{3,}/g, "")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/^\s*[-*+]\s+/gm, "- ")
+    .replace(/^\s*\d+\.\s+/gm, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, "")
+    .replace(/^\s*>\s+/gm, "")
+    .replace(/^---$/gm, "")
+    .trim();
+}
+
 export async function sendMessage(params: {
   baseUrl: string;
   token: string;
@@ -217,23 +237,29 @@ export async function sendMessage(params: {
   clientId: string;
   signal?: AbortSignal;
 }): Promise<SendMessageResponse> {
+  const body = {
+    msg: {
+      from_user_id: "",
+      to_user_id: params.to,
+      client_id: params.clientId,
+      message_type: 2,
+      message_state: 2,
+      ...(params.contextToken ? { context_token: params.contextToken } : {}),
+      item_list: [{ type: 1, text_item: { text: params.text } }],
+    },
+  };
   const response = await requestJson<SendMessageResponse>({
     baseUrl: params.baseUrl,
     endpoint: "ilink/bot/sendmessage",
     token: params.token,
-    body: {
-      msg: {
-        from_user_id: "",
-        to_user_id: params.to,
-        client_id: params.clientId,
-        message_type: 2,
-        message_state: 2,
-        ...(params.contextToken ? { context_token: params.contextToken } : {}),
-        item_list: [{ type: 1, text_item: { text: params.text } }],
-      },
-    },
+    body,
     signal: params.signal,
   });
+  if (response.errcode === 400 && /invalid msg type|format|markdown/i.test(response.errmsg || "")) {
+    if (params.text !== stripMarkdown(params.text)) {
+      return sendMessage({ ...params, text: stripMarkdown(params.text) });
+    }
+  }
   assertSuccess(response, "sendmessage");
   return response;
 }

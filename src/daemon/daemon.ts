@@ -17,7 +17,7 @@ import {
 } from "../ilink/client.js";
 import { PiSessionManager } from "../pi/session-manager.js";
 import type { PromptImage } from "../pi/rpc-client.js";
-import { downloadImages } from "../ilink/media.js";
+import { downloadFile, downloadImages, downloadVoice } from "../ilink/media.js";
 import { Store } from "../store/database.js";
 import type { ILinkMessage, InboundRecord, IpcCommand, SessionMapping, WechatAccount, WechatConfig } from "../types.js";
 import { appendLog, chunkText, extractText, newId, nowMs, sleep } from "../util.js";
@@ -33,6 +33,8 @@ interface InboundItem {
   peerId: string;
   text: string;
   hasImages: boolean;
+  hasVoice: boolean;
+  hasFile: boolean;
   isCommand: boolean;
 }
 
@@ -155,10 +157,15 @@ export class WechatDaemon {
   async start(): Promise<void> {
     this.ipc = new IpcServer(this.paths.socketFile, (command) => this.handleIpc(command));
     await this.ipc.start();
+    const recovered = this.store.recoverSendingOutbox();
+    if (recovered > 0) this.log("warn", "recovered sending outbox after abnormal shutdown", { recovered });
+    const cleaned = this.store.cleanupInterruptedInbound();
+    if (cleaned > 0) this.log("info", "cleaned interrupted inbound after abnormal shutdown", { cleaned });
     this.timers.push(setInterval(() => void this.processPending(), 1_000));
     this.timers.push(setInterval(() => void this.processOutbox(), 1_000));
     this.timers.push(setInterval(() => this.sessions?.recoverCrashedTuiLeases(), 5_000));
     this.timers.push(setInterval(() => this.reclaimIdleSessions(), 60_000));
+    this.timers.push(setInterval(() => this.cleanupStaleInbound(), 60 * 60 * 1_000));
     this.timers.push(setInterval(() => this.cleanupOutbox(), 6 * 60 * 60 * 1_000));
     if (this.account) void this.gatewayLoop();
     this.log("info", "daemon started", { pid: process.pid, configured: Boolean(this.account) });
@@ -182,6 +189,15 @@ export class WechatDaemon {
       }
     } catch (error) {
       this.log("warn", "idle session reclaim failed", { error: String(error) });
+    }
+  }
+
+  private cleanupStaleInbound(): void {
+    try {
+      const cleaned = this.store.cleanupInterruptedInbound();
+      if (cleaned > 0) this.log("info", "cleaned stale interrupted inbound", { cleaned });
+    } catch (error) {
+      this.log("warn", "cleanup stale inbound failed", { error: String(error) });
     }
   }
 
@@ -356,13 +372,15 @@ export class WechatDaemon {
     if (message.context_token) this.store.setContextToken(account.accountId, peerId, message.context_token);
     const items = message.item_list || [];
     const hasImages = items.some((item) => item.type === 2 && item.image_item);
+    const hasVoice = items.some((item) => item.type === 3 && item.voice_item);
+    const hasFile = items.some((item) => item.type === 4 && item.file_item) || items.some((item) => item.type === 5 && item.file_item);
     const text = extractText(items).trim();
-    if (!text && !hasImages) {
+    if (!text && !hasImages && !hasVoice && !hasFile) {
       this.log("info", "ignored unsupported non-text inbound message", { peerId });
       this.store.markDone(record.id);
       return undefined;
     }
-    return { record, message, peerId, text, hasImages, isCommand: !hasImages && text.startsWith("/") };
+    return { record, message, peerId, text, hasImages, hasVoice, hasFile, isCommand: !hasImages && !hasVoice && !hasFile && text.startsWith("/") };
   }
 
   private async executeCommandBatch(items: InboundItem[]): Promise<boolean> {
@@ -407,7 +425,34 @@ export class WechatDaemon {
     const peerId = first.peerId;
     const usable: InboundItem[] = [];
     const images: PromptImage[] = [];
+    const voiceNotes: string[] = [];
+    const fileNotes: string[] = [];
     for (const item of active) {
+      if (item.hasVoice) {
+        try {
+          const voice = await downloadVoice(item.message, this.config.cdnBaseUrl, this.abortController.signal);
+          const note = item.text || `[语音消息 ${voice.length} 字节]`;
+          voiceNotes.push(note);
+          usable.push(item);
+        } catch (error) {
+          this.log("warn", "inbound voice could not be prepared", { peerId, error: error instanceof Error ? error.message : String(error) });
+          if (!this.abortController.signal.aborted) this.enqueueReply(peerId, "语音暂时无法读取，请尝试重新发送。");
+          this.store.markDone(item.record.id);
+        }
+        continue;
+      }
+      if (item.hasFile) {
+        try {
+          const file = await downloadFile(item.message, this.config.cdnBaseUrl, this.abortController.signal);
+          fileNotes.push(`[文件: ${file.name} ${file.data.length} 字节]`);
+          usable.push(item);
+        } catch (error) {
+          this.log("warn", "inbound file could not be prepared", { peerId, error: error instanceof Error ? error.message : String(error) });
+          if (!this.abortController.signal.aborted) this.enqueueReply(peerId, "文件暂时无法读取，请尝试重新发送。");
+          this.store.markDone(item.record.id);
+        }
+        continue;
+      }
       if (!item.hasImages) {
         usable.push(item);
         continue;
@@ -423,7 +468,7 @@ export class WechatDaemon {
       }
     }
     if (!usable.length) return false;
-    const promptText = usable.map((item) => item.text).filter(Boolean).join("\n") || "请描述这张图片。";
+    const promptText = [voiceNotes.join("\n"), fileNotes.join("\n"), usable.map((item) => item.text).filter(Boolean).join("\n")].filter(Boolean).join("\n") || "请描述这张图片。";
     return this.executePrompt(usable, promptText, images);
   }
 

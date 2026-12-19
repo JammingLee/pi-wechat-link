@@ -211,6 +211,17 @@ export class Store {
     this.db.prepare("UPDATE inbound SET state = 'interrupted', updated_at = ? WHERE state = 'processing'").run(nowMs());
   }
 
+  cleanupInterruptedInbound(): number {
+    const cutoff = nowMs() - 24 * 60 * 60 * 1000;
+    const result = this.db.prepare("DELETE FROM inbound WHERE state = 'interrupted' AND updated_at < ?").run(cutoff);
+    return Number(result.changes);
+  }
+
+  recoverSendingOutbox(): number {
+    const result = this.db.prepare("UPDATE outbox SET state = 'pending', attempts = 0, next_attempt = 0, last_error = NULL, updated_at = ? WHERE state = 'sending'").run(nowMs());
+    return Number(result.changes);
+  }
+
   setContextToken(accountId: string, peerId: string, token: string): void {
     this.db.prepare(`
       INSERT INTO context_tokens(account_id, peer_id, token, updated_at) VALUES(?, ?, ?, ?)

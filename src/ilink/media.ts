@@ -1,6 +1,6 @@
 import { createDecipheriv } from "node:crypto";
 import type { ImageContent } from "@earendil-works/pi-ai";
-import type { ILinkMessageItem } from "../types.js";
+import type { ILinkMessage, ILinkMessageItem } from "../types.js";
 
 const MAX_ENCRYPTED_BYTES = 10 * 1024 * 1024 + 16;
 const MAX_IMAGES_PER_MESSAGE = 4;
@@ -112,6 +112,86 @@ export async function downloadImage(item: ILinkMessageItem, cdnBaseUrl: string, 
     clearTimeout(timer);
     signal?.removeEventListener("abort", abort);
   }
+}
+
+function mediaUrl(media: Record<string, unknown> | undefined, cdnBaseUrl: string): URL {
+  const fullUrl = media?.full_url;
+  if (!fullUrl && !media?.encrypt_query_param) throw new Error("Media download location is missing");
+  const url = fullUrl ? new URL(fullUrl as string) : new URL(`${cdnBaseUrl.replace(/\/$/, "")}/download`);
+  if (!fullUrl && media?.encrypt_query_param) {
+    url.searchParams.set("encrypted_query_param", media?.encrypt_query_param as string);
+  }
+  if (!isAllowedUrl(url, cdnBaseUrl)) throw new Error("Media URL is outside the configured WeChat CDN");
+  return url;
+}
+
+function mediaKey(item: ILinkMessageItem): Buffer | undefined {
+  const candidates = [
+    item.image_item?.aeskey,
+    item.image_item?.media?.aes_key,
+    item.image_item?.media?.aeskey,
+    item.voice_item?.media?.aes_key,
+    item.voice_item?.media?.aeskey,
+    item.file_item?.media?.aes_key,
+    item.file_item?.media?.aeskey,
+  ];
+  for (const value of candidates) {
+    if (typeof value !== "string" || !value) continue;
+    if (/^[0-9a-f]{32}$/i.test(value)) return Buffer.from(value, "hex");
+    const decoded = Buffer.from(value, "base64");
+    if (decoded.length === 16) return decoded;
+    const asText = decoded.toString("utf8");
+    if (/^[0-9a-f]{32}$/i.test(asText)) return Buffer.from(asText, "hex");
+    throw new Error("Invalid media decryption key");
+  }
+  return undefined;
+}
+
+async function downloadMedia(item: ILinkMessageItem, cdnBaseUrl: string, signal?: AbortSignal): Promise<Buffer> {
+  const media = item.voice_item?.media || item.file_item?.media || item.image_item?.media;
+  if (!media) throw new Error("Media is missing");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const abort = () => controller.abort();
+  signal?.addEventListener("abort", abort, { once: true });
+  if (signal?.aborted) controller.abort();
+  try {
+    const response = await fetch(mediaUrl(media, cdnBaseUrl), { signal: controller.signal, redirect: "error" });
+    if (!response.ok) throw new Error(`Media download failed (HTTP ${response.status})`);
+    let bytes = await readLimited(response);
+    const key = mediaKey(item);
+    if (key) {
+      try {
+        const decipher = createDecipheriv("aes-128-ecb", key, null);
+        bytes = Buffer.concat([decipher.update(bytes), decipher.final()]);
+      } catch {
+        throw new Error("Media decryption failed");
+      }
+    }
+    return bytes;
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error(signal?.aborted ? "Media download was cancelled" : "Media download timed out");
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
+  }
+}
+
+export async function downloadVoice(message: ILinkMessage, cdnBaseUrl: string, signal?: AbortSignal): Promise<Buffer> {
+  const item = message.item_list?.find((entry) => entry.type === 3 && entry.voice_item);
+  if (!item) throw new Error("Inbound message does not contain a voice item");
+  return downloadMedia(item, cdnBaseUrl, signal);
+}
+
+export async function downloadFile(message: ILinkMessage, cdnBaseUrl: string, signal?: AbortSignal): Promise<{ name: string; data: Buffer }> {
+  const item = message.item_list?.find((entry) => (entry.type === 4 || entry.type === 5) && entry.file_item);
+  if (!item) throw new Error("Inbound message does not contain a file item");
+  const data = await downloadMedia(item, cdnBaseUrl, signal);
+  const name = typeof item.file_item?.file_name === "string" && item.file_item.file_name.trim()
+    ? item.file_item.file_name.trim()
+    : `file-${Date.now()}`;
+  return { name, data };
 }
 
 export async function downloadImages(items: ILinkMessageItem[] | undefined, cdnBaseUrl: string, signal?: AbortSignal): Promise<ImageContent[]> {
