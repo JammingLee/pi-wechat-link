@@ -101,12 +101,15 @@ async function fetchDecryptedMedia(
   signal?.addEventListener("abort", abort, { once: true });
   if (signal?.aborted) controller.abort();
   try {
-    let response = await fetch(mediaLocation(media, cdnBaseUrl, label), { signal: controller.signal, redirect: "error" });
+    const firstUrl = mediaLocation(media, cdnBaseUrl, label);
+    let requestUrl = firstUrl;
+    let response = await fetch(firstUrl, { signal: controller.signal, redirect: "error" });
     if (response.status === 404 && media.full_url && media.encrypt_query_param) {
       await response.body?.cancel();
-      response = await fetch(queryMediaLocation(media, cdnBaseUrl, label), { signal: controller.signal, redirect: "error" });
+      requestUrl = queryMediaLocation(media, cdnBaseUrl, label);
+      response = await fetch(requestUrl, { signal: controller.signal, redirect: "error" });
     }
-    if (!response.ok) throw new Error(`${label} download failed (HTTP ${response.status})`);
+    if (!response.ok) throw new Error(`${label} download failed (HTTP ${response.status}; url=${requestUrl.origin}${requestUrl.pathname})`);
     let bytes = await readLimited(response);
     const key = parseMediaKey([...extraKeys, media.aes_key, media.aeskey], label);
     if (key) {
