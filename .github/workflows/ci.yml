@@ -11,11 +11,9 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: adapter
+        working-directory: .
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: adapter
       - uses: actions/checkout@v4
         with:
           repository: JammingLee/pi-bridge-core
@@ -25,7 +23,7 @@ jobs:
           node-version: 22.19.0
           cache: npm
           cache-dependency-path: |
-            adapter/package-lock.json
+            package-lock.json
             pi-bridge-core/package-lock.json
       - run: npm ci --ignore-scripts
         working-directory: pi-bridge-core
