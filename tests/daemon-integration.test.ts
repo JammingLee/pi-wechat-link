@@ -165,9 +165,12 @@ describe("daemon integration", () => {
     assert.ok(sent.includes("图片暂时无法读取，请尝试重新发送。"));
     assert.ok(handoffs >= 1);
     assert.equal(readSessionLease(historyPath), undefined);
-    const status = (await ipcRequest(paths.socketFile, { type: "status" })) as { queue: { sessions: number; pending: number } };
+    const status = (await ipcRequest(paths.socketFile, { type: "status" })) as { queue: { sessions: number; pending: number }; metrics: { messagesProcessed: number; avgProcessingMs: number; messagesPerMinute: number } };
     assert.equal(status.queue.sessions, 1);
     assert.equal(status.queue.pending, 0);
+    assert.ok(status.metrics.messagesProcessed > 0);
+    assert.ok(status.metrics.avgProcessingMs >= 0);
+    assert.ok(status.metrics.messagesPerMinute >= 0);
     await daemon.stop();
   });
 });

@@ -56,6 +56,24 @@ describe("iLink client", () => {
     assert.deepEqual(captured.body.msg.item_list, [{ type: 1, text_item: { text: "hello" } }]);
   });
 
+  it("falls back to plain text when Markdown is rejected", async () => {
+    const texts: string[] = [];
+    const { baseUrl } = await mockServer((request, response) => {
+      let body = "";
+      request.setEncoding("utf8");
+      request.on("data", (chunk) => { body += chunk; });
+      request.on("end", () => {
+        const parsed = JSON.parse(body);
+        texts.push(parsed.msg.item_list[0].text_item.text);
+        response.writeHead(200, { "Content-Type": "application/json" });
+        if (texts.length === 1) response.end(JSON.stringify({ ret: -2, errcode: 400, errmsg: "invalid msg format" }));
+        else response.end(JSON.stringify({ ret: 0, message_id: "43" }));
+      });
+    });
+    await sendMessage({ baseUrl, token: "token", to: "owner@im.wechat", text: "**bold**\n`code`", clientId: "client-md" });
+    assert.deepEqual(texts, ["**bold**\n`code`", "bold\ncode"]);
+  });
+
   it("treats a long-poll timeout as an empty response", async () => {
     const { baseUrl } = await mockServer((_request, response) => {
       setTimeout(() => {
