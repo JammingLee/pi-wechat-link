@@ -1,6 +1,7 @@
 import { createDecipheriv } from "node:crypto";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { ILinkMessage, ILinkMessageItem } from "../types.js";
+import { sleep } from "../util.js";
 
 const MAX_ENCRYPTED_BYTES = 10 * 1024 * 1024 + 16;
 const MAX_IMAGES_PER_MESSAGE = 4;
@@ -102,14 +103,23 @@ async function fetchDecryptedMedia(
   if (signal?.aborted) controller.abort();
   try {
     const firstUrl = mediaLocation(media, cdnBaseUrl, label);
+    const urls = [firstUrl];
+    if (media.full_url && media.encrypt_query_param) urls.push(queryMediaLocation(media, cdnBaseUrl, label));
     let requestUrl = firstUrl;
-    let response = await fetch(firstUrl, { signal: controller.signal, redirect: "error" });
-    if (response.status === 404 && media.full_url && media.encrypt_query_param) {
-      await response.body?.cancel();
-      requestUrl = queryMediaLocation(media, cdnBaseUrl, label);
+    let response: Response | undefined;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      requestUrl = urls[Math.min(attempt, urls.length - 1)] ?? firstUrl;
       response = await fetch(requestUrl, { signal: controller.signal, redirect: "error" });
+      if (response.ok) break;
+      const status = response.status;
+      await response.body?.cancel();
+      if (status === 404 && attempt < 2) {
+        await sleep(500 * 2 ** attempt, signal);
+        continue;
+      }
+      throw new Error(`${label} download failed (HTTP ${status}; url=${requestUrl.origin}${requestUrl.pathname})`);
     }
-    if (!response.ok) throw new Error(`${label} download failed (HTTP ${response.status}; url=${requestUrl.origin}${requestUrl.pathname})`);
+    if (!response?.ok) throw new Error(`${label} download failed`);
     let bytes = await readLimited(response);
     const key = parseMediaKey([...extraKeys, media.aes_key, media.aeskey], label);
     if (key) {

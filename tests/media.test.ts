@@ -131,6 +131,26 @@ describe("WeChat image media", () => {
     }
   });
 
+  it("retries when video media is not ready yet", async () => {
+    const originalFetch = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls++;
+      if (calls < 3) return new Response(null, { status: 404 });
+      return new Response(png, { status: 200 });
+    }) as typeof fetch;
+    try {
+      const result = await downloadVideoThumbnail({
+        type: 5,
+        video_item: { thumb_media: { full_url: `${cdnBaseUrl}/thumb` } },
+      }, cdnBaseUrl);
+      assert.deepEqual(Buffer.from(result.data, "base64"), png);
+      assert.equal(calls, 3);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it("limits each inbound message to four images", async () => {
     const items = Array.from({ length: 5 }, () => ({ type: 2, image_item: { media: { full_url: `${cdnBaseUrl}/image` } } }));
     await assert.rejects(() => downloadImages(items, cdnBaseUrl), /at most 4 images/);
