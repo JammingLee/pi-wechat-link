@@ -17,7 +17,8 @@ import {
 } from "../ilink/client.js";
 import { PiSessionManager } from "../pi/session-manager.js";
 import type { PromptImage } from "../pi/rpc-client.js";
-import { downloadFile, downloadImages, downloadVideoThumbnail, downloadVoice, videoMetadata } from "../ilink/media.js";
+import { downloadFile, downloadImages, downloadVoice, videoMetadata } from "../ilink/media.js";
+import { downloadVideoFrame } from "../ilink/video.js";
 import { Store } from "../store/database.js";
 import type { ILinkMessage, InboundRecord, IpcCommand, SessionMapping, WechatAccount, WechatConfig } from "../types.js";
 import { appendLog, chunkText, extractText, newId, nowMs, sleep } from "../util.js";
@@ -447,7 +448,7 @@ export class WechatDaemon {
         try {
           const videoItem = item.message.item_list?.find((entry) => entry.type === 5 && entry.video_item);
           if (!videoItem) throw new Error("Video item is missing");
-          const thumbnail = await downloadVideoThumbnail(videoItem, this.config.cdnBaseUrl, this.abortController.signal);
+          const frame = await downloadVideoFrame(videoItem, this.config.cdnBaseUrl, this.abortController.signal);
           const meta = videoMetadata(videoItem);
           const details = [
             meta?.size != null ? `${(meta.size / 1024 / 1024).toFixed(1)}MB` : undefined,
@@ -455,7 +456,7 @@ export class WechatDaemon {
             meta?.width != null && meta?.height != null ? `${meta.width}x${meta.height}` : undefined,
           ].filter(Boolean).join(", ");
           videoNotes.push(`[视频${details ? `: ${details}` : ""}]`);
-          images.push(thumbnail);
+          images.push(frame);
           usable.push(item);
         } catch (error) {
           const videoItem = item.message.item_list?.find((entry) => entry.type === 5 && entry.video_item);
@@ -468,7 +469,9 @@ export class WechatDaemon {
             hasFullUrl: Boolean(videoItem?.video_item?.thumb_media?.full_url),
             hasEncryptQueryParam: Boolean(videoItem?.video_item?.thumb_media?.encrypt_query_param),
           });
-          if (!this.abortController.signal.aborted) this.enqueueReply(peerId, "视频封面暂时无法读取，请尝试重新发送。");
+          if (!this.abortController.signal.aborted) this.enqueueReply(peerId, /ffmpeg/i.test(error instanceof Error ? error.message : "")
+            ? "视频处理组件 ffmpeg 不可用，请联系管理员。"
+            : "视频暂时无法读取，请尝试重新发送。");
           this.store.markDone(item.record.id);
         }
         continue;

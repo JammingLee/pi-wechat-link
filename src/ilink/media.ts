@@ -4,6 +4,7 @@ import type { ILinkMessage, ILinkMessageItem } from "../types.js";
 import { sleep } from "../util.js";
 
 const MAX_ENCRYPTED_BYTES = 10 * 1024 * 1024 + 16;
+const MAX_VIDEO_ENCRYPTED_BYTES = 50 * 1024 * 1024 + 16;
 const MAX_IMAGES_PER_MESSAGE = 4;
 const REQUEST_TIMEOUT_MS = 20_000;
 
@@ -52,15 +53,15 @@ function parseMediaKey(candidates: Array<string | undefined>, label: string): Bu
   return undefined;
 }
 
-async function readLimited(response: Response): Promise<Buffer> {
+async function readLimited(response: Response, maxBytes = MAX_ENCRYPTED_BYTES, label = "Image"): Promise<Buffer> {
   const declaredLength = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declaredLength) && declaredLength > MAX_ENCRYPTED_BYTES) {
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
     await response.body?.cancel();
-    throw new Error("Image exceeds the download size limit");
+    throw new Error(`${label} exceeds the download size limit`);
   }
   if (!response.body) {
     const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length > MAX_ENCRYPTED_BYTES) throw new Error("Image exceeds the download size limit");
+    if (bytes.length > maxBytes) throw new Error(`${label} exceeds the download size limit`);
     return bytes;
   }
   const reader = response.body.getReader();
@@ -71,9 +72,9 @@ async function readLimited(response: Response): Promise<Buffer> {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > MAX_ENCRYPTED_BYTES) {
+      if (size > maxBytes) {
         await reader.cancel();
-        throw new Error("Image exceeds the download size limit");
+        throw new Error(`${label} exceeds the download size limit`);
       }
       chunks.push(value);
     }
@@ -100,6 +101,7 @@ async function fetchDecryptedMedia(
   label: string,
   cdnBaseUrl: string,
   signal?: AbortSignal,
+  maxBytes = MAX_ENCRYPTED_BYTES,
 ): Promise<Buffer> {
   if (!media) throw new Error(`${label} download location is missing`);
   const controller = new AbortController();
@@ -133,7 +135,7 @@ async function fetchDecryptedMedia(
       throw new Error(`${label} download failed (HTTP ${status}; attempts=${JSON.stringify(attempts)})`);
     }
     if (!response?.ok) throw new Error(`${label} download failed`);
-    let bytes = await readLimited(response);
+    let bytes = await readLimited(response, maxBytes, label);
     const key = parseMediaKey([...extraKeys, media.aes_key, media.aeskey], label);
     if (key) {
       try {
@@ -143,7 +145,7 @@ async function fetchDecryptedMedia(
         throw new Error(`${label} decryption failed`);
       }
     }
-    if (bytes.length > MAX_ENCRYPTED_BYTES) throw new Error(`${label} exceeds the download size limit`);
+    if (bytes.length > maxBytes) throw new Error(`${label} exceeds the download size limit`);
     return bytes;
   } catch (error) {
     if (controller.signal.aborted) throw new Error(signal?.aborted ? `${label} download was cancelled` : `${label} download timed out`);
@@ -154,7 +156,7 @@ async function fetchDecryptedMedia(
   }
 }
 
-function toImageContent(bytes: Buffer, label: string): ImageContent {
+export function imageContentFromBytes(bytes: Buffer, label: string): ImageContent {
   const mimeType = detectMimeType(bytes);
   if (!mimeType) throw new Error(`Downloaded content is not a supported raster image`);
   return { type: "image", data: bytes.toString("base64"), mimeType };
@@ -163,13 +165,18 @@ function toImageContent(bytes: Buffer, label: string): ImageContent {
 export async function downloadImage(item: ILinkMessageItem, cdnBaseUrl: string, signal?: AbortSignal): Promise<ImageContent> {
   if (item.type !== 2 || !item.image_item) throw new Error("Inbound item is not an image");
   const bytes = await fetchDecryptedMedia(item.image_item.media, [item.image_item.aeskey], "Image", cdnBaseUrl, signal);
-  return toImageContent(bytes, "Image");
+  return imageContentFromBytes(bytes, "Image");
 }
 
 export async function downloadVideoThumbnail(item: ILinkMessageItem, cdnBaseUrl: string, signal?: AbortSignal): Promise<ImageContent> {
   if (item.type !== 5 || !item.video_item?.thumb_media) throw new Error("Inbound item is not a video with a thumbnail");
   const bytes = await fetchDecryptedMedia(item.video_item.thumb_media, [], "Video thumbnail", cdnBaseUrl, signal);
-  return toImageContent(bytes, "Video thumbnail");
+  return imageContentFromBytes(bytes, "Video thumbnail");
+}
+
+export async function downloadVideo(item: ILinkMessageItem, cdnBaseUrl: string, signal?: AbortSignal): Promise<Buffer> {
+  if (item.type !== 5 || !item.video_item?.media) throw new Error("Inbound item is not a video");
+  return fetchDecryptedMedia(item.video_item.media, [], "Video", cdnBaseUrl, signal, MAX_VIDEO_ENCRYPTED_BYTES);
 }
 
 export function videoMetadata(item: ILinkMessageItem): { size?: number; duration?: number; width?: number; height?: number; md5?: string } | undefined {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createCipheriv } from "node:crypto";
 import { describe, it } from "node:test";
-import { downloadImage, downloadImages, downloadVideoThumbnail, videoMetadata } from "../src/ilink/media.js";
+import { downloadImage, downloadImages, downloadVideo, downloadVideoThumbnail, videoMetadata } from "../src/ilink/media.js";
 import type { ILinkMessageItem } from "../src/types.js";
 
 const cdnBaseUrl = "https://novac2c.cdn.weixin.qq.com/c2c";
@@ -147,6 +147,23 @@ describe("WeChat image media", () => {
       }, cdnBaseUrl);
       assert.deepEqual(Buffer.from(result.data, "base64"), png);
       assert.equal(calls, 3);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("downloads and decrypts the main video media", async () => {
+    const key = Buffer.alloc(16, 13);
+    const cipher = createCipheriv("aes-128-ecb", key, null);
+    const encrypted = Buffer.concat([cipher.update(png), cipher.final()]);
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response(encrypted, { status: 200 })) as typeof fetch;
+    try {
+      const result = await downloadVideo({
+        type: 5,
+        video_item: { media: { full_url: `${cdnBaseUrl}/video`, aes_key: key.toString("hex") } },
+      }, cdnBaseUrl);
+      assert.deepEqual(result, png);
     } finally {
       globalThis.fetch = originalFetch;
     }
