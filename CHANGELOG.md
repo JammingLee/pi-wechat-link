@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-23
+
+### Fixed
+
+- Publish the store lease heartbeat expiry reclaim and failure-metrics fixes that were missing from the npm 0.4.1 artifact.
+- Synchronize the iLink client version with the package version.
+
 ## [0.4.1] - 2026-12-19
 
 ### Fixed
